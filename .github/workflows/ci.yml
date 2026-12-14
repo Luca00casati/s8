@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bootstrap nob
+        run: cc -o nob nob.c
+
+      - name: Build (libs8.a, song, play, editor, gbs)
+        run: ./nob
+
+      - name: Unit, accuracy and C++ tests
+        run: ./nob test
+
+      - name: blargg's test ROMs on the emulated CPU
+        run: |
+          ./nob fetch-roms
+          ./nob romtest
+
+      - name: Install into a staging prefix
+        run: ./nob install --prefix /usr/local --destdir "$PWD/stage"

@@ -15,7 +15,7 @@
 #define NOB_STRIP_PREFIX
 #include "third_party/nob.h"
 
-#define CFLAGS "-std=c99", "-O2", "-Wall", "-Wextra", "-Wpedantic"
+#define CFLAGS "-std=c99", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-ffp-contract=off"
 
 /* The sound library: no dependencies, not even libm. */
 static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", "gbcpu.c", "gbsys.c", "m3u.c" };

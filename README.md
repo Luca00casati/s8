@@ -225,6 +225,11 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 
 ## Tests
 
+Every push is built and tested on Linux and macOS by GitHub Actions
+(`.github/workflows/ci.yml`): the build, `./nob test`, blargg's ROMs and an
+install. Builds use `-ffp-contract=off`, so floating-point results (and
+the rendered-audio checksums) are the same with GCC and Clang.
+
 `./nob romtest` runs blargg's test ROMs on the emulated machine (fetch them
 with `./nob fetch-roms`; they are not part of this repository). All 24 pass:
 `cpu_instrs` 01-11, `instr_timing` and `dmg_sound` 01-12, including the
