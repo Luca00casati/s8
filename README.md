@@ -74,9 +74,9 @@ and only fills cells of the same kind (notes onto notes, chains onto
 chains...). Transposing a block changes its notes, or its values when it has
 no notes; empty cells stay empty.
 
-In live mode (`F5`), `Space` queues the cursor's song row on that channel and
-`Ctrl-Space` queues the whole row; channels switch at the end of their
-chain. The KIT screen loads `.wav` samples into slots (`Enter`), names them (`n`;
+In live mode (`F5`), `Space` queues the cursor's song row on that channel,
+`Ctrl-Space` queues the whole row and `Del` stops that channel; channels
+switch (or stop) at the end of their chain. The KIT screen loads `.wav` samples into slots (`Enter`), names them (`n`;
 phrases then show `KIK`, `SNR`... instead of notes), previews them (`p`),
 removes them (`Del`, the memory is reclaimed) or fills the kit with built-in
 drums (`b`).

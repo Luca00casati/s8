@@ -1060,6 +1060,12 @@ static void handle_key(int k) {
     if (k != CTRL('Q')) ed.quit_armed = 0;
     if (ed.sel && !sel_live()) ed.sel = 0;             /* left the screen/item */
     if (ed.sel && sel_key(k)) return;
+    if (st.live && ed.screen == SCR_SONG && (k == K_DEL || k == K_BKSP)) {   /* live: stop a channel */
+        int ch = ed.col[SCR_SONG];
+        s8a_live_queue(ch, GBT_LIVE_STOP);
+        message(0, "%s stops at the end of its chain", CH_NAME[ch]);
+        return;
+    }
     if (k == CTRL('B')) { sel_start(); return; }
     if (k == CTRL('A')) { sel_all(); return; }
     if (k == CTRL('X')) { message(1, "select a block first (Ctrl-B)"); return; }
@@ -1412,7 +1418,7 @@ static void draw_help(void) {
         "  Ctrl-X cut, Del clear, +/- Shift-Up/Down transpose, Esc cancel; Ctrl-V pastes",
         "Ctrl-Z undo   Ctrl-Y redo",
         "Space    play from song row; in CHAIN/PHRASE loop it / stop   F1-F4 mute",
-        "F5       live mode: Space queues the cursor row on a channel, Ctrl-Space on all",
+        "F5       live mode: Space queues the row on a channel, Ctrl-Space on all, Del stops",
         "F6       stop          F9 or Ctrl-F  follow playback with the cursor",
         "Ctrl-S save  Ctrl-W save as  Ctrl-O open  Ctrl-Q quit  Ctrl-T export stems",
         "Ctrl-E export: the name picks the format (.wav, .vgm or .gbs)",
