@@ -678,6 +678,19 @@ static void test_speech(void) {
     CHECK(rms[0] >= rms[1], "speech is at least as loud as the snare (4-bit rms %.2f vs %.2f)", rms[0], rms[1]);
 }
 
+static void test_example(void) {                  /* examples/ must keep loading and playing */
+    char err[128];
+    int r = gbt_song_load(&song, "examples/first_song.s8", err, sizeof err);
+    CHECK(r == 0, "examples/first_song.s8 loads (%s)", err);
+    if (r) return;
+    int16_t *pcm;
+    int n = gbt_render_song(&song, 22050, GB_MODEL_DMG, 1, 0xF, &pcm);
+    long e = 0;
+    for (int i = 0; i < n; i++) e += pcm[2 * i] > 0 ? pcm[2 * i] : -pcm[2 * i];
+    CHECK(n > 22050 * 6 && e / n > 1000, "the example song plays (%.1f s)", n / 22050.0);
+    free(pcm);
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -757,7 +770,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_example();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";

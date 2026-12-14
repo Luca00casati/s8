@@ -17,6 +17,10 @@ A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
 - **`gbs`**: a player for Game Boy music: `.gbs` files (run on the emulated
   CPU), their `.m3u` playlists, and `.vgm` / `.vgz` register logs.
 
+**New here?** [`docs/TUTORIAL.md`](docs/TUTORIAL.md) walks you through making
+a first song, and [`examples/first_song.s8`](examples/first_song.s8) is the
+result.
+
 ## Build
 
 The build script is [nob](https://github.com/tsoding/nob.h): a C program,
