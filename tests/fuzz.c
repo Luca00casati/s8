@@ -183,6 +183,12 @@ static void fuzz_speech(int iters) {
         int k = (int)(rnd() % 12);
         for (int j = 0; j < k; j++) { strcat(text, tok[rnd() % 15]); strcat(text, rnd() % 3 ? " " : ","); }
         speech_render(text, (int)(rnd() % 600) - 50, (int)(rnd() % 400), out, (int)(rnd() % 44100), 11460, err, sizeof err);
+        char eng[200], ph[300];                   /* English: random letters, punctuation */
+        int m = (int)(rnd() % 199);
+        for (int j = 0; j < m; j++) eng[j] = (char)(32 + rnd() % 95);
+        eng[m] = 0;
+        speech_to_phonemes(eng, ph, (int)(1 + rnd() % sizeof ph));
+        if (i % 8 == 0) { gbt_song_init(&song); gbt_kit_speak(&song, 0, (int)(rnd() % 15), eng, 110, err, sizeof err); }
     }
 }
 

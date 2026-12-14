@@ -115,9 +115,9 @@ it, as in LSDJ. On the KIT screen:
 
 - `b` fills the kit with built-in drums (kick, snare, hats, clap, toms, rim);
 - `Enter` loads a `.wav` of your own into a slot;
-- `w` **speaks** a word into a slot. Words are spelled in phonemes:
-  `HH AH L OW` is "hello", `G EY M B OY` is "game boy" (`@160` raises the
-  pitch).
+- `w` **speaks** words into a slot: type English (`game over`) or, when a
+  word comes out wrong, phonemes (`G EY M  OW V ER`). `@160` raises the
+  pitch. Press `w` again to edit the words.
 
 Then set an instrument's `kit` field to that kit and play it on the WAV
 channel: C-3 plays slot 0, C#3 slot 1, and so on.

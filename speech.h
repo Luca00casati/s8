@@ -1,6 +1,7 @@
 /* speech.h - a small formant speech synthesizer for drum kits.
  *
- * Words are written in ARPAbet phonemes, the usual English phoneme set:
+ * Words are written in ARPAbet phonemes, the usual English phoneme set, or
+ * in English (converted by a small dictionary and spelling rules):
  *   "HH AH L OW"  (hello)   "W ER L D" (world)   "G EY M  B OY" (game boy)
  * Stress digits are ignored (AH0 = AH); "_" or "." is a short pause.
  *
@@ -28,8 +29,18 @@ extern "C" {
 int speech_render(const char *phonemes, int pitch_hz, int speed_pct,
                   int16_t *out, int max, int rate, char *err, int errlen);
 
-/* Speak into a kit slot (replacing it; named after the text, e.g. "HHA").
- * Returns 0, or -1 with a message in err. */
+/* English to phonemes: a dictionary of common words, then spelling rules
+ * (approximate: English spelling is irregular). Returns 0, or -1 if there
+ * were no words. */
+int speech_english(const char *text, char *out, int size);
+/* Phonemes as they are if the text has capitals and every word is a
+ * phoneme ("HH AH L OW"); otherwise the text is English ("hello"). */
+int speech_to_phonemes(const char *text, char *out, int size);
+
+/* Speak into a kit slot (replacing it; named after the text, e.g. "HEL").
+ * The text may be phonemes or English (see speech_to_phonemes) and is
+ * kept in the slot (kit->say) for editing. Returns 0, or -1 with a
+ * message in err. */
 int gbt_kit_speak(GbtSong *s, int kit, int slot, const char *phonemes,
                   int pitch_hz, char *err, int errlen);
 

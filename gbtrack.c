@@ -265,6 +265,7 @@ void gbt_kit_remove(GbtSong *s, int kit, int slot) {
     s->kits[kit].length[slot] = 0;
     s->kits[kit].start[slot] = 0;
     memset(s->kits[kit].name[slot], 0, 4);
+    memset(s->kits[kit].say[slot], 0, GBT_SAY_LEN);
     gbt_kit_compact(s, kit);
 }
 
@@ -287,6 +288,7 @@ int gbt_kit_sample(GbtSong *s, int kit, int slot, const int16_t *pcm, int len, i
         k->length[slot] = 0;
         gbt_kit_compact(s, kit);
     }
+    memset(k->say[slot], 0, GBT_SAY_LEN);         /* new sample: no longer those words */
     double step = (double)rate / GBT_KIT_RATE;
     int n = (int)(len / step);
     if (n < 1) n = 1;

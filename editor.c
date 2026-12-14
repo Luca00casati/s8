@@ -707,7 +707,7 @@ static void prompt_key(int k) {
         else message(0, "loaded %s into kit %X slot %X as %s", s, kit, slot, song.kits[kit].name[slot]);
         break;
     }
-    case P_SAY: {                                 /* "HH AH L OW" or "HH AH L OW @160" */
+    case P_SAY: {                                 /* "hello", "HH AH L OW" or "hello @160" */
         char text[512], err[96];
         snprintf(text, sizeof text, "%s", s);
         int pitch = 110;
@@ -1036,8 +1036,8 @@ static void kit_key(int k) {
         break;
     case 'w': {
         char label[80];
-        snprintf(label, sizeof label, "say (ARPAbet, e.g. HH AH L OW, @pitch): ");
-        start_prompt(P_SAY, label, "");
+        snprintf(label, sizeof label, "say (English or ARPAbet, @pitch): ");
+        start_prompt(P_SAY, label, K->say[slot]);          /* the slot's words, to edit */
         break;
     }
     case 'n': {

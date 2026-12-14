@@ -274,7 +274,9 @@ int speech_render(const char *text, int pitch_hz, int speed_pct,
 
 int gbt_kit_speak(GbtSong *s, int kit, int slot, const char *text, int pitch_hz, char *err, int errlen) {
     static int16_t pcm[GBT_KIT_SAMPLES];
-    int n = speech_render(text, pitch_hz, 100, pcm, GBT_KIT_SAMPLES, GBT_KIT_RATE, err, errlen);
+    char ph[1024];
+    if (speech_to_phonemes(text, ph, sizeof ph)) { if (err) snprintf(err, (size_t)errlen, "nothing to say"); return -1; }
+    int n = speech_render(ph, pitch_hz, 100, pcm, GBT_KIT_SAMPLES, GBT_KIT_RATE, err, errlen);
     if (n < 0) return -1;
     if (gbt_kit_sample(s, kit, slot, pcm, n, GBT_KIT_RATE)) {
         if (err) snprintf(err, (size_t)errlen, "kit %X is full", kit);
@@ -284,5 +286,166 @@ int gbt_kit_speak(GbtSong *s, int kit, int slot, const char *text, int pitch_hz,
     for (int i = 0, j = 0; text[i] && j < 3; i++)
         if ((text[i] >= 'A' && text[i] <= 'Z') || (text[i] >= 'a' && text[i] <= 'z')) name[j++] = text[i];
     gbt_kit_name(s, kit, slot, name);
+    char *say = s->kits[kit].say[slot];                 /* remember the words, for editing */
+    int tl = (int)strlen(text);
+    while (tl && (text[tl - 1] == ' ' || text[tl - 1] == '\t')) tl--;
+    if (tl > GBT_SAY_LEN - 8) tl = GBT_SAY_LEN - 8;
+    if (pitch_hz != 110) snprintf(say, GBT_SAY_LEN, "%.*s @%d", tl, text, pitch_hz);
+    else snprintf(say, GBT_SAY_LEN, "%s", text);
     return 0;
+}
+
+/* ---------------- English to phonemes ---------------- */
+/* Common words, especially irregular ones; everything else goes through
+   the spelling rules below. */
+static const char *const DICT[][2] = {
+    {"a","AH"},{"about","AH B AW T"},{"after","AE F T ER"},{"again","AH G EH N"},{"all","AO L"},
+    {"am","AE M"},{"an","AE N"},{"and","AE N D"},{"any","EH N IY"},{"are","AA R"},{"as","AE Z"},
+    {"at","AE T"},{"away","AH W EY"},{"baby","B EY B IY"},{"bass","B EY S"},{"be","B IY"},
+    {"beat","B IY T"},{"because","B IH K AO Z"},{"been","B IH N"},{"blue","B L UW"},{"boy","B OY"},
+    {"but","B AH T"},{"by","B AY"},{"can","K AE N"},{"come","K AH M"},{"dance","D AE N S"},
+    {"do","D UW"},{"does","D AH Z"},{"done","D AH N"},{"down","D AW N"},{"dream","D R IY M"},
+    {"eight","EY T"},{"every","EH V R IY"},{"eye","AY"},{"five","F AY V"},{"for","F AO R"},
+    {"four","F AO R"},{"from","F R AH M"},{"fun","F AH N"},{"game","G EY M"},{"get","G EH T"},
+    {"give","G IH V"},{"go","G OW"},{"good","G UH D"},{"great","G R EY T"},{"have","HH AE V"},
+    {"he","HH IY"},{"hello","HH AH L OW"},{"her","HH ER"},{"here","HH IY R"},{"hey","HH EY"},
+    {"his","HH IH Z"},{"how","HH AW"},{"i","AY"},{"is","IH Z"},{"it","IH T"},{"just","JH AH S T"},
+    {"know","N OW"},{"level","L EH V AH L"},{"life","L AY F"},{"light","L AY T"},{"like","L AY K"},
+    {"live","L IH V"},{"love","L AH V"},{"me","M IY"},{"more","M AO R"},{"music","M Y UW Z IH K"},
+    {"my","M AY"},{"night","N AY T"},{"nine","N AY N"},{"no","N OW"},{"not","N AA T"},
+    {"now","N AW"},{"ok","OW K EY"},{"okay","OW K EY"},{"of","AH V"},{"oh","OW"},{"on","AA N"},{"one","W AH N"},{"only","OW N L IY"},
+    {"or","AO R"},{"over","OW V ER"},{"people","P IY P AH L"},{"play","P L EY"},{"player","P L EY ER"},
+    {"power","P AW ER"},{"put","P UH T"},{"ready","R EH D IY"},{"said","S EH D"},{"say","S EY"},
+    {"see","S IY"},{"seven","S EH V AH N"},{"she","SH IY"},{"six","S IH K S"},{"so","S OW"},
+    {"some","S AH M"},{"sound","S AW N D"},{"start","S T AA R T"},{"stop","S T AA P"},
+    {"ten","T EH N"},{"that","DH AE T"},{"the","DH AH"},{"their","DH EH R"},{"them","DH EH M"},
+    {"then","DH EH N"},{"there","DH EH R"},{"these","DH IY Z"},{"they","DH EY"},{"this","DH IH S"},
+    {"those","DH OW Z"},{"three","TH R IY"},{"time","T AY M"},{"to","T UW"},{"today","T AH D EY"},
+    {"two","T UW"},{"up","AH P"},{"us","AH S"},{"want","W AA N T"},{"was","W AA Z"},{"we","W IY"},
+    {"were","W ER"},{"what","W AH T"},{"when","W EH N"},{"where","W EH R"},{"who","HH UW"},
+    {"why","W AY"},{"will","W IH L"},{"win","W IH N"},{"with","W IH DH"},{"word","W ER D"},
+    {"work","W ER K"},{"world","W ER L D"},{"yeah","Y EH"},{"yes","Y EH S"},{"you","Y UW"},
+    {"your","Y AO R"},{"zero","Z IH R OW"},
+};
+
+static int is_vowel(char c) { return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'; }
+
+static void add(char *out, size_t size, const char *ph) {
+    size_t n = strlen(out);
+    if (n && n + 1 < size) { out[n++] = ' '; out[n] = 0; }
+    snprintf(out + n, size - n, "%s", ph);
+}
+
+/* letter-to-sound rules for one lower-case word */
+static void rules(const char *w, char *out, size_t size) {
+    int n = (int)strlen(w);
+    /* silent final e: "make" -> long a; "the", "be" are in the dictionary */
+    int magic = n >= 3 && w[n - 1] == 'e' && !is_vowel(w[n - 2]) && is_vowel(w[n - 3]) &&
+                !(n >= 4 && is_vowel(w[n - 4]));
+    int end = (n >= 3 && w[n - 1] == 'e' && !is_vowel(w[n - 2])) ? n - 1 : n;
+    for (int i = 0; i < end; ) {
+        const char *p = w + i;
+        int left = end - i;
+        char c = p[0], nx = p[1];                     /* nx may be the silent e */
+        #define M(s) (left >= (int)strlen(s) && !strncmp(p, s, strlen(s)))
+        #define T(s, ph) if (M(s)) { add(out, size, ph); i += (int)strlen(s); continue; }
+        /* multi-letter groups, longest first */
+        T("tch", "CH"); T("igh", "AY"); T("eigh", "EY"); T("ough", "AO"); T("augh", "AO");
+        if (i == 0) { T("kn", "N"); T("wr", "R"); T("rh", "R"); }
+        if (i == n - 3 && !strcmp(p, "are")) { add(out, size, "EH R"); break; }   /* care, snare */
+        if (i == n - 3 && !strcmp(p, "ire")) { add(out, size, "AY ER"); break; }  /* fire */
+        if (i == n - 3 && !strcmp(p, "ore")) { add(out, size, "AO R"); break; }   /* more */
+        T("sh", "SH"); T("ch", "CH"); T("th", "TH"); T("ph", "F"); T("wh", "W"); T("ck", "K");
+        T("ng", "NG"); T("qu", "K W"); T("gh", "G");
+        T("ee", "IY"); T("ea", "IY"); T("oo", "UW"); T("oa", "OW"); T("oi", "OY"); T("oy", "OY");
+        T("ai", "EY"); T("ay", "EY"); T("au", "AO"); T("aw", "AO"); T("ei", "EY"); T("ey", "EY");
+        T("ew", "UW"); T("ue", "UW"); T("ie", "IY");
+        if (M("ow")) { add(out, size, i + 2 >= end ? "OW" : "AW"); i += 2; continue; }
+        T("ou", "AW");
+        T("ar", "AA R"); T("or", "AO R"); T("er", "ER"); T("ir", "ER"); T("ur", "ER");
+        if (!is_vowel(c) && nx == c) { i++; continue; }          /* doubled consonant: once */
+        if (is_vowel(c)) {
+            int lng = magic && i == n - 3;                       /* vowel before C + silent e */
+            static const char *SHORT[5] = { "AE", "EH", "IH", "AA", "AH" };
+            static const char *LONG[5] = { "EY", "IY", "AY", "OW", "UW" };
+            int v = c == 'a' ? 0 : c == 'e' ? 1 : c == 'i' ? 2 : c == 'o' ? 3 : 4;
+            add(out, size, lng ? LONG[v] : SHORT[v]);
+            i++;
+            continue;
+        }
+        switch (c) {
+        case 'b': add(out, size, "B"); break;
+        case 'c': add(out, size, (nx == 'e' || nx == 'i' || nx == 'y') ? "S" : "K"); break;
+        case 'd': add(out, size, "D"); break;
+        case 'f': add(out, size, "F"); break;
+        case 'g': add(out, size, (nx == 'e' || nx == 'i' || nx == 'y') && i > 0 ? "JH" : "G"); break;
+        case 'h': add(out, size, "HH"); break;
+        case 'j': add(out, size, "JH"); break;
+        case 'k': add(out, size, "K"); break;
+        case 'l': add(out, size, "L"); break;
+        case 'm': add(out, size, "M"); break;
+        case 'n': add(out, size, "N"); break;
+        case 'p': add(out, size, "P"); break;
+        case 'q': add(out, size, "K"); break;
+        case 'r': add(out, size, "R"); break;
+        case 's': add(out, size, i > 0 && i == end - 1 && !is_vowel(w[i - 1]) && w[i - 1] != 's' && w[i - 1] != 't' &&
+                                 w[i - 1] != 'k' && w[i - 1] != 'p' && w[i - 1] != 'f' ? "Z" : "S"); break;
+        case 't': add(out, size, "T"); break;
+        case 'v': add(out, size, "V"); break;
+        case 'w': add(out, size, "W"); break;
+        case 'x': add(out, size, i == 0 ? "Z" : "K S"); break;
+        case 'y': add(out, size, i == 0 ? "Y" : (i == end - 1 ? (end <= 3 ? "AY" : "IY") : "IH")); break;
+        case 'z': add(out, size, "Z"); break;
+        }
+        i++;
+        #undef T
+        #undef M
+    }
+}
+
+int speech_english(const char *text, char *out, int size) {
+    out[0] = 0;
+    char w[48];
+    for (const char *p = text; ; ) {
+        while (*p && !((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '\'')) {
+            if ((*p == ',' || *p == '.' || *p == '!' || *p == '?') && out[0]) add(out, (size_t)size, "_");
+            p++;
+        }
+        if (!*p) break;
+        int n = 0;
+        while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '\'') {
+            char c = *p++;
+            if (c == '\'') continue;
+            if (n < 47) w[n++] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        }
+        w[n] = 0;
+        const char *hit = NULL;
+        for (size_t i = 0; i < sizeof DICT / sizeof DICT[0]; i++) if (!strcmp(DICT[i][0], w)) { hit = DICT[i][1]; break; }
+        if (hit) add(out, (size_t)size, hit);
+        else rules(w, out, (size_t)size);
+    }
+    /* no trailing pause */
+    size_t len = strlen(out);
+    while (len >= 2 && out[len - 1] == '_' && out[len - 2] == ' ') { out[len - 2] = 0; len -= 2; }
+    return out[0] ? 0 : -1;
+}
+
+/* phonemes if there are capitals and every word is a phoneme, else English */
+int speech_to_phonemes(const char *text, char *out, int size) {
+    int caps = 0, all = 1, any = 0;
+    char tok[16];
+    for (const char *p = text; *p; ) {
+        while (*p == ' ' || *p == '\t' || *p == ',' || *p == '-') p++;
+        if (!*p) break;
+        int k = 0;
+        while (*p && *p != ' ' && *p != '\t' && *p != ',' && *p != '-' && k < 15) {
+            if (*p >= 'A' && *p <= 'Z') caps = 1;
+            tok[k++] = *p++;
+        }
+        tok[k] = 0;
+        any = 1;
+        if (lookup(tok) < 0) all = 0;
+    }
+    if (any && caps && all) { snprintf(out, (size_t)size, "%s", text); return 0; }
+    return speech_english(text, out, size);
 }

@@ -92,16 +92,21 @@ thread as small patches through a lock-free queue (`s8audio.c`).
 
 A small formant synthesizer (`speech.c`) turns words into drum-kit samples,
 which then play on the wave channel like any kit sound: 4-bit, ~11.5 kHz,
-as LSDJ's speech does. Words are written in ARPAbet phonemes:
+as LSDJ's speech does. Write words in English or in ARPAbet phonemes:
 
 ```sh
-./song --say "HH AH L OW  _  W ER L D" -o hello.wav    # hear a word
-./song --say "G EY M B OY" --pitch 160 -o gameboy.wav
+./song --say "hello, world" -o hello.wav              # English
+./song --say "G EY M B OY" --pitch 160 -o gameboy.wav  # phonemes
 ```
 
+English goes through a dictionary of ~140 common words, then spelling
+rules (approximate: when a word sounds wrong, spell it in phonemes). Text
+in capitals made only of phonemes is used as phonemes.
+
 In the editor, `w` on the KIT screen speaks into the selected slot
-(`HH AH L OW @160` sets the pitch); `p` plays it, and phrases show the slot's
-name. Phonemes: vowels `AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW`, and
+(`hello @160` sets the pitch); `p` plays it, and phrases show the slot's
+name. The words are kept with the slot and saved in the `.s8` file, so `w`
+again shows them for editing. Phonemes: vowels `AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW`, and
 `B CH D DH F G HH JH K L M N NG P R S SH T TH V W Y Z ZH`; `_` is a pause,
 stress digits (`AH0`) are ignored. A glottal pulse (voiced sounds) and noise
 (fricatives, bursts, aspiration) go through three formant resonators that

@@ -74,6 +74,7 @@ enum { GBT_PU1, GBT_PU2, GBT_WAV, GBT_NOI, GBT_CHANNELS };
 #define GBT_KIT_SAMPLES 32768   /* 4-bit samples per kit (~2.9 s)          */
 #define GBT_KIT_RATE    11460   /* Hz: wave channel at frequency reg 1865  */
 #define GBT_KIT_NOTE(slot) (48 + (slot))   /* C-3 = slot 0                 */
+#define GBT_SAY_LEN     48      /* words kept with a spoken slot           */
 
 /* Notes are MIDI numbers (C-4 = 60); 0 = no note. */
 #define GBT_NOTE_NONE 0
@@ -99,6 +100,7 @@ typedef struct { uint8_t ticks[GBT_ROWS]; } GbtGroove;   /* 0 ends the cycle */
 typedef struct {
     uint16_t start[GBT_KIT_SLOTS], length[GBT_KIT_SLOTS];   /* in samples   */
     char     name[GBT_KIT_SLOTS][4];                      /* e.g. "KIK"   */
+    char     say[GBT_KIT_SLOTS][GBT_SAY_LEN];             /* words, if spoken */
     uint16_t used;                                        /* samples used */
     uint8_t  data[GBT_KIT_SAMPLES / 2];                   /* packed 4-bit */
 } GbtKit;

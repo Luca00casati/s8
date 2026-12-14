@@ -115,6 +115,7 @@ int gbt_song_write(const GbtSong *s, FILE *f) {
         for (int sl = 0; sl < GBT_KIT_SLOTS; sl++) {
             int len = kit->length[sl];
             if (!len) continue;
+            if (kit->say[sl][0]) fprintf(f, "\nsay %X %02X %.*s", k, sl, GBT_SAY_LEN, kit->say[sl]);
             fprintf(f, "\nkit %X %02X %04X", k, sl, len);
             if (kit->name[sl][0]) fprintf(f, " %.3s", kit->name[sl]);
             for (int i = 0; i < len; i++) {
@@ -346,6 +347,17 @@ static int parse_block(Parser *ps, char **tok, int n, BodyLine *body, int nbody)
         kit->length[sl] = (uint16_t)len;
         kit->used = (uint16_t)(kit->used + len);
         if (n == 5) gbt_kit_name(s, k, sl, tok[4]);
+        return 0;
+    }
+    if (!strcmp(kw, "say")) {                           /* words a kit slot was spoken from */
+        int k = n >= 4 ? hexnum(tok[1]) : -1, sl = n >= 4 ? hexnum(tok[2]) : -1;
+        if (k < 0 || k >= GBT_NUM_KITS || sl < 0 || sl >= GBT_KIT_SLOTS) return fail(ps, hl, "bad say line");
+        char *dst = s->kits[k].say[sl];
+        dst[0] = 0;
+        for (int i = 3; i < n; i++) {
+            size_t l = strlen(dst);
+            snprintf(dst + l, GBT_SAY_LEN - l, "%s%s", i > 3 ? " " : "", tok[i]);
+        }
         return 0;
     }
     if (!strcmp(kw, "table")) {

@@ -621,6 +621,34 @@ static double band(const int16_t *x, int n, int rate, double f) {   /* Goertzel 
     return s1 * s1 + s2 * s2 - c * s1 * s2;
 }
 
+static void test_speech_english(void) {
+    char ph[256], err[80];
+    speech_to_phonemes("hello world", ph, sizeof ph);
+    CHECK(!strcmp(ph, "HH AH L OW W ER L D"), "english: dictionary words (%s)", ph);
+    speech_to_phonemes("space ship", ph, sizeof ph);
+    CHECK(!strcmp(ph, "S P EY S SH IH P"), "english: spelling rules (%s)", ph);
+    speech_to_phonemes("G EY M B OY", ph, sizeof ph);
+    CHECK(!strcmp(ph, "G EY M B OY"), "phonemes pass through unchanged");
+    CHECK(speech_to_phonemes("?!", ph, sizeof ph) == -1, "nothing to say is an error");
+    /* the words stay with the slot, are saved, and go when it is replaced */
+    gbt_song_init(&song);
+    CHECK(gbt_kit_speak(&song, 1, 2, "ready", 150, err, sizeof err) == 0, "speak English into a kit");
+    CHECK(!strcmp(song.kits[1].say[2], "ready @150"), "slot keeps its words (%s)", song.kits[1].say[2]);
+    FILE *f = tmpfile();
+    gbt_song_write(&song, f);
+    long len = ftell(f);
+    rewind(f);
+    char *txt = calloc(1, (size_t)len + 1);
+    if (fread(txt, 1, (size_t)len, f) != (size_t)len) len = 0;
+    fclose(f);
+    gbt_song_init(&song);
+    CHECK(gbt_song_parse(&song, txt, err, sizeof err) == 0 && !strcmp(song.kits[1].say[2], "ready @150") &&
+          song.kits[1].length[2] > 0, ".s8 round trip keeps the words");
+    free(txt);
+    gbt_kit_remove(&song, 1, 2);
+    CHECK(song.kits[1].say[2][0] == 0, "removing the slot forgets the words");
+}
+
 static void test_speech(void) {
     static int16_t pcm[16000 * 2];
     char err[80];
@@ -770,7 +798,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_example();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_example();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";
