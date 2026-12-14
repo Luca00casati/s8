@@ -90,7 +90,7 @@ thread as small patches through a lock-free queue (`s8audio.c`).
 name, export a song played once through and looping back to the start.
 
 - **VGM** is the sound register log at 44.1 kHz timing.
-- **GBS** is a real Game Boy program: a ~130-byte sound driver (hand-assembled
+- **GBS** is a real Game Boy program: a 123-byte sound driver (hand-assembled
   SM83 machine code, `gbtexport.c`) replays the register writes from ROM on a
   512 Hz timer interrupt, switching banks for long songs. It plays in GBS
   players, e.g. libgme, and could run on hardware via a GBS-to-ROM tool.
