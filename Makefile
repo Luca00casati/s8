@@ -4,15 +4,22 @@ CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 LIB_SRC = gbapu.c gbtrack.c gbtsong.c demo.c
 LIB_HDR = gbapu.h gbtrack.h demo.h
 
-all: song play
+all: song play s8
 
 # Offline WAV renderer. No -lm: the sound library does not use libm.
 song: song.c $(LIB_SRC) $(LIB_HDR)
 	$(CC) $(CFLAGS) -o $@ song.c $(LIB_SRC)
 
 # Real-time player. libm/pthread/dl are for miniaudio only.
-play: play.c miniaudio_impl.o $(LIB_SRC) $(LIB_HDR)
-	$(CC) $(CFLAGS) -o $@ play.c miniaudio_impl.o $(LIB_SRC) -lpthread -lm -ldl
+play: play.c s8audio.o miniaudio_impl.o $(LIB_SRC) $(LIB_HDR)
+	$(CC) $(CFLAGS) -o $@ play.c s8audio.o miniaudio_impl.o $(LIB_SRC) -lpthread -lm -ldl
+
+# Tracker editor. s8audio.c uses C11 atomics for the lock-free audio bridge.
+s8: tracker.c s8audio.o miniaudio_impl.o $(LIB_SRC) $(LIB_HDR)
+	$(CC) $(CFLAGS) -o $@ tracker.c s8audio.o miniaudio_impl.o $(LIB_SRC) -lpthread -lm -ldl
+
+s8audio.o: s8audio.c s8audio.h $(LIB_HDR) third_party/miniaudio.h
+	$(CC) $(subst -std=c99,-std=c11,$(CFLAGS)) -c -o $@ s8audio.c
 
 # miniaudio is third-party: build it once, without our strict warnings.
 miniaudio_impl.o: miniaudio_impl.c third_party/miniaudio.h
@@ -33,6 +40,6 @@ golden: tests/run_tests
 	./tests/run_tests --write-golden
 
 clean:
-	rm -f song play song.wav *.o tests/run_tests
+	rm -f song play s8 song.wav *.o tests/run_tests
 
 .PHONY: all clean test golden

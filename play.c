@@ -1,5 +1,6 @@
 /* play.c - real-time playback through miniaudio, with a small keyboard
  * interface for muting channels, live mode and jamming over the song.
+ * (For editing songs, use the tracker: ./s8)
  *
  * Build: make play
  * Run:   ./play [song.s8] [--cgb] [--seconds N]
@@ -12,6 +13,7 @@
  */
 #define _DEFAULT_SOURCE
 #include "demo.h"
+#include "s8audio.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,26 +22,10 @@
 #include <unistd.h>
 #include <sys/select.h>
 
-#define MA_NO_DECODING
-#define MA_NO_ENCODING
-#define MA_NO_GENERATION
-#define MA_NO_RESOURCE_MANAGER
-#define MA_NO_NODE_GRAPH
-#define MA_NO_ENGINE
-#include "third_party/miniaudio.h"
-
 #define RATE 44100
 
-static GbtSong   song;
-static GbtPlayer player;
-static ma_mutex  lock;           /* guards `player` between UI and audio thread */
-
-static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
-    (void)dev; (void)in;
-    ma_mutex_lock(&lock);
-    gbt_render(&player, (int16_t *)out, (int)frames);
-    ma_mutex_unlock(&lock);
-}
+static GbtSong  song;
+static S8Status st;
 
 /* ---------- terminal raw mode ---------- */
 static struct termios saved_tio;
@@ -80,17 +66,14 @@ static int read_key(int timeout_ms) {
 static const char *CH_NAME[4] = {"PU1", "PU2", "WAV", "NOI"};
 
 static void status(int jam_ch, int jam_instr, int octave, int scene) {
-    ma_mutex_lock(&lock);
-    GbtPlayer p = player;                        /* snapshot (plain struct copy) */
-    ma_mutex_unlock(&lock);
-    printf("\r\x1b[K%s %3d BPM |", p.playing ? (p.live ? "LIVE" : "PLAY") : "STOP", p.tempo);
-    if (p.live) printf(" row %02X%s |", scene, p.v[0].queued >= 0 || p.v[1].queued >= 0 ||
-                       p.v[2].queued >= 0 || p.v[3].queued >= 0 ? " queued" : "");
+    s8a_status(&st);
+    printf("\r\x1b[K%s %3d BPM |", st.playing ? (st.live ? "LIVE" : "PLAY") : "STOP", st.tempo);
+    if (st.live) printf(" row %02X%s |", scene, st.ch[0].queued >= 0 || st.ch[1].queued >= 0 ||
+                        st.ch[2].queued >= 0 || st.ch[3].queued >= 0 ? " queued" : "");
     for (int ch = 0; ch < GBT_CHANNELS; ch++) {
-        const GbtVoice *v = &p.v[ch];
-        if (v->muted)        printf(" %s ----- |", CH_NAME[ch]);
-        else if (!v->active) printf(" %s  off  |", CH_NAME[ch]);
-        else printf(" %s %02X.%X.%X |", CH_NAME[ch], v->song_row, v->chain_row, v->phrase_row);
+        if (st.ch[ch].muted)          printf(" %s ----- |", CH_NAME[ch]);
+        else if (!st.ch[ch].pos_valid) printf(" %s  off  |", CH_NAME[ch]);
+        else printf(" %s %02X.%X.%X |", CH_NAME[ch], st.ch[ch].song_row, st.ch[ch].chain_row, st.ch[ch].phrase_row);
     }
     printf(" jam %s i%02X oct %d", CH_NAME[jam_ch], jam_instr, octave);
     fflush(stdout);
@@ -105,7 +88,7 @@ static int piano_key(int c) {                    /* key -> semitone, or -1 */
 /* queue song row `row` on every channel (empty cells stop the channel) */
 static void queue_scene(int row) {
     for (int ch = 0; ch < GBT_CHANNELS; ch++)
-        gbt_live_queue(&player, ch, song.song[row][ch] != GBT_NONE ? row : GBT_LIVE_STOP);
+        s8a_live_queue(ch, song.song[row][ch] != GBT_NONE ? row : GBT_LIVE_STOP);
 }
 
 int main(int argc, char **argv) {
@@ -128,28 +111,11 @@ int main(int argc, char **argv) {
             if (song.song[r][ch] != GBT_NONE) rows = r + 1;
     if (rows == 0) rows = 1;
 
-    gbt_init(&player, &song, RATE);
-    if (cgb) gbt_set_model(&player, GB_MODEL_CGB);
-    gbt_play(&player, 0);
-
-    if (ma_mutex_init(&lock) != MA_SUCCESS) { fprintf(stderr, "mutex init failed\n"); return 1; }
-    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
-    cfg.playback.format   = ma_format_s16;
-    cfg.playback.channels = 2;
-    cfg.sampleRate        = RATE;
-    cfg.periodSizeInMilliseconds = 10;           /* low latency for jamming */
-    cfg.dataCallback      = audio_cb;
-    ma_device dev;
-    if (ma_device_init(NULL, &cfg, &dev) != MA_SUCCESS) {
-        fprintf(stderr, "could not open an audio device\n");
-        return 1;
-    }
-    if (ma_device_start(&dev) != MA_SUCCESS) {
-        fprintf(stderr, "could not start the audio device\n");
-        ma_device_uninit(&dev);
-        return 1;
-    }
-    printf("playing on: %s\n", dev.playback.name);
+    const char *dev = NULL;
+    if (s8a_start(&song, RATE, &dev)) { fprintf(stderr, "could not open an audio device\n"); return 1; }
+    if (cgb) s8a_model(GB_MODEL_CGB);
+    s8a_play(0);
+    printf("playing on: %s\n", dev);
 
     if (seconds > 0 || !isatty(STDIN_FILENO)) {  /* headless */
         sleep((unsigned)(seconds > 0 ? seconds : 10));
@@ -160,41 +126,36 @@ int main(int argc, char **argv) {
         int jam_ch = GBT_PU2, jam_instr = 1, octave = 4, quit = 0, scene = 0;
         while (!quit) {
             int c = read_key(50);
-            ma_mutex_lock(&lock);
+            s8a_status(&st);
             int semi = piano_key(c);
             if (semi >= 0) {
-                gbt_note(&player, jam_ch, (octave + 1) * 12 + semi, jam_instr);
+                s8a_note(jam_ch, (octave + 1) * 12 + semi, jam_instr);
             } else switch (c) {
             case 'q': quit = 1; break;
-            case ' ':
-                if (player.playing) gbt_stop(&player); else gbt_play(&player, 0);
-                break;
+            case ' ': if (st.playing) s8a_stop(); else s8a_play(0); break;
             case '1': case '2': case '3': case '4':
-                gbt_mute(&player, c - '1', !player.v[c - '1'].muted);
+                s8a_mute(c - '1', !st.ch[c - '1'].muted);
                 break;
             case '-': if (octave > 1) octave--; break;
             case '=': if (octave < 8) octave++; break;
             case '\t': jam_ch = (jam_ch + 1) % GBT_CHANNELS; break;
             case '[': if (jam_instr > 0) jam_instr--; break;
             case ']': if (jam_instr < GBT_NUM_INSTR - 1) jam_instr++; break;
-            case '<': if (player.tempo > 40) player.tempo -= 5; break;
-            case '>': if (player.tempo < 255) player.tempo += 5; break;
+            case '<': if (st.tempo > 40) s8a_tempo(st.tempo - 5); break;
+            case '>': if (st.tempo < 255) s8a_tempo(st.tempo + 5); break;
             case 'p':
-                if (!player.live) scene = player.v[0].active ? player.v[0].song_row : 0;
-                gbt_live(&player, !player.live);
+                if (!st.live) scene = st.ch[0].pos_valid ? st.ch[0].song_row : 0;
+                s8a_live(!st.live);
                 break;
             case 'o': case 'i':
-                if (!player.live) break;
+                if (!st.live) break;
                 scene = (scene + (c == 'o' ? 1 : rows - 1)) % rows;
                 queue_scene(scene);
                 break;
             }
-            ma_mutex_unlock(&lock);
             status(jam_ch, jam_instr, octave, scene);
         }
     }
-
-    ma_device_uninit(&dev);
-    ma_mutex_uninit(&lock);
+    s8a_close();
     return 0;
 }

@@ -193,6 +193,7 @@ typedef struct {
     int kit2, kit2_on, kit2_pos, kit2_start, kit2_end, kit2_offset, kit_grit;
     char last_cmd; int last_param;      /* for Z */
     int queued;                         /* live mode: GBT_LIVE_* or row */
+    int pos_valid, pos_song_row, pos_chain_row, pos_phrase_row;  /* last row played */
     int last_reg;                       /* last frequency/NR43 written */
 } GbtVoice;
 
@@ -217,12 +218,14 @@ void gbt_seed(GbtPlayer *p, uint32_t seed);       /* random seed for Z    */
 void gbt_live(GbtPlayer *p, int on);
 /* Queue song row `row` (or GBT_LIVE_STOP) on a channel. A running channel
  * switches at the end of its chain; a stopped one starts on the next
- * phrase boundary of any running channel (or at once if none run). */
+ * phrase boundary of any running channel (or at once if none run).
+ * In live mode this also restarts a stopped player. */
 void gbt_live_queue(GbtPlayer *p, int channel, int row);
 void gbt_play(GbtPlayer *p, int song_row);
 void gbt_stop(GbtPlayer *p);                       /* soft-kills all notes */
 void gbt_mute(GbtPlayer *p, int channel, int muted);
-/* Play a note right now (jamming / sound effects). Works while stopped. */
+/* Play a note right now (jamming / sound effects). Works while stopped.
+ * The note sounds immediately, not at the next tick. */
 void gbt_note(GbtPlayer *p, int channel, int note, int instr);
 /* Render interleaved stereo int16. */
 void gbt_render(GbtPlayer *p, int16_t *out, int frames);

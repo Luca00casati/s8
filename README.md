@@ -10,18 +10,55 @@ A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
   work: song → chains → phrases, instruments, tables, grooves, wave synth,
   sample drum kits, live mode.
 - **`.s8`**: a plain-text song format you can read, diff and write by hand.
-- **`play`**: real-time player with keyboard jamming (uses miniaudio).
+- **`s8`**: a terminal tracker editor: edit while the song plays.
+- **`play`**: a minimal real-time player with keyboard jamming.
 
 ## Build
 
 ```sh
-make          # builds ./song and ./play
+make          # builds ./s8, ./song and ./play
 make test     # regression tests
 ```
 
 The library itself (`gbapu.c gbtrack.c gbtsong.c`) has no dependencies, not
-even libm. `play` links miniaudio (vendored in `third_party/`), which needs
-`-lpthread -lm -ldl`.
+even libm. `s8` and `play` link miniaudio (vendored in `third_party/`), which
+needs `-lpthread -lm -ldl`.
+
+## Tracker (`./s8`)
+
+```sh
+./s8 mysong.s8     # open, or create if it doesn't exist
+./s8               # start from the built-in demo
+```
+
+A full-screen terminal tracker (80x24 or larger, any ANSI terminal) with
+the screens **SONG CHAIN PHRASE INSTR TABLE GROOVE WAVE KIT PROJECT**. Edits
+are heard immediately, even while the song plays. Press `?` in the editor
+for every key; the essentials:
+
+| key | action |
+|---|---|
+| `Tab` / `Shift-Tab` | next / previous screen |
+| `Enter`, `Esc` | open the chain/phrase/instrument/table under the cursor, go back |
+| `0`-`9` `A`-`F` | type a hex value; `Del` clears |
+| `+` `-`, `Shift`+arrows | value ±1, ±16 (notes: semitone, octave) |
+| `z s x d c v g b h n j m ,` and `q 2 w 3 e r 5 t 6 y 7 u i` | notes in the phrase screen (`F7`/`F8` octave) |
+| letters in a CMD column | command (`V`, `K`, `C`...), then type its parameter |
+| `<` `>` or `Ctrl`+left/right | previous / next chain, phrase, instrument... |
+| `Ctrl-N`, `Ctrl-K` | new item / clone item in the cell |
+| `Ctrl-C`, `Ctrl-V` | copy / paste the whole item (or song row) |
+| `Ctrl-Z`, `Ctrl-Y` | undo / redo |
+| `Space` | play from the song cursor row / stop |
+| `F1`-`F4`, `F5`, `F6` | mute a channel, live mode, stop |
+| `Ctrl-S`, `Ctrl-W`, `Ctrl-O`, `Ctrl-E`, `Ctrl-Q` | save, save as, open, export .wav, quit |
+
+In live mode (`F5`), `Space` queues the cursor's song row on that channel and
+`Ctrl-Space` queues the whole row; channels switch at the end of their
+chain. The KIT screen loads `.wav` samples into slots (`Enter`), previews
+them (`p`) or fills the kit with built-in drums (`b`).
+
+The UI and audio threads never share a lock: edits travel to the audio
+thread as small patches through a lock-free queue (`s8audio.c`).
 
 ## Use
 
@@ -29,7 +66,7 @@ even libm. `play` links miniaudio (vendored in `third_party/`), which needs
 ./song                         # render the built-in demo to song.wav
 ./song --save-demo demo.s8     # write the demo as an editable .s8 file
 ./song demo.s8 out.wav         # render a .s8 file (--cgb, --loops N)
-./play demo.s8                 # play live (--cgb, --seconds N)
+./play demo.s8                 # just play, with jamming (--cgb, --seconds N)
 ```
 
 `play` keys:

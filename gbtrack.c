@@ -703,6 +703,8 @@ static void do_step(GbtPlayer *p, int ch) {
     GbtVoice *v = &p->v[ch];
     const GbtChain *c = &s->chains[s->song[v->song_row][ch]];
     int ph = c->phrase[v->chain_row];
+    v->pos_song_row = v->song_row; v->pos_chain_row = v->chain_row;
+    v->pos_phrase_row = v->phrase_row; v->pos_valid = 1;
     v->transpose = ch == GBT_NOI ? 0 : c->transpose[v->chain_row];
     v->hop = 0;
     if (v->table_step) v->table_go = 1;
@@ -747,6 +749,8 @@ static void wave_synth(GbtPlayer *p, GbtVoice *v) {
     load_wave(p, v->wave + v->wave_frame);
 }
 
+static void voice_update(GbtPlayer *p, int ch);
+
 static void tick_channel(GbtPlayer *p, int ch) {
     GbtVoice *v = &p->v[ch];
     if (p->playing && v->active) {
@@ -754,8 +758,13 @@ static void tick_channel(GbtPlayer *p, int ch) {
         v->ticks_left--;
     }
     if (v->delay > 0 && --v->delay == 0) apply_row(p, ch, &v->delayed);
-    if (!v->playing) return;
+    voice_update(p, ch);
+}
 
+/* per-tick sound processing of a sounding voice: table, effects, registers */
+static void voice_update(GbtPlayer *p, int ch) {
+    GbtVoice *v = &p->v[ch];
+    if (!v->playing) return;
     run_table(p, ch);
     if (v->kill == 0 || (v->kit_on && v->kit_done)) { kill_note(p, ch); return; }
     if (v->kill > 0) v->kill--;
@@ -812,7 +821,7 @@ void gbt_play(GbtPlayer *p, int row) {
         v->active = valid_chain(p->song, p->song->song[row][ch]);
         v->song_row = row; v->chain_row = 0; v->phrase_row = 0;
         v->ticks_left = 0; v->groove = 0; v->groove_pos = 0;
-        v->loops = 0; v->hop = 0; v->delay = 0; v->queued = GBT_LIVE_NONE;
+        v->loops = 0; v->hop = 0; v->delay = 0; v->queued = GBT_LIVE_NONE; v->pos_valid = 0;
     }
     p->tempo = p->song->tempo;
     p->tick_samples_left = 0;
@@ -837,6 +846,7 @@ void gbt_live(GbtPlayer *p, int on) {
 
 void gbt_live_queue(GbtPlayer *p, int ch, int row) {
     if (ch < 0 || ch >= GBT_CHANNELS) return;
+    if (p->live && !p->playing) gbt_live(p, 1);   /* stopped: start, silent */
     p->v[ch].queued = row == GBT_LIVE_STOP ? GBT_LIVE_STOP
                     : clampi(row, 0, GBT_SONG_ROWS - 1);
 }
@@ -855,6 +865,7 @@ void gbt_note(GbtPlayer *p, int ch, int note, int instr) {
     ch &= 3;
     if (instr >= 0 && instr < GBT_NUM_INSTR) load_instr(p, ch, instr);
     note_on(p, ch, clampi(note, 1, 127));
+    voice_update(p, ch);                /* sound now, not at the next tick */
 }
 
 int gbt_loops(const GbtPlayer *p) {

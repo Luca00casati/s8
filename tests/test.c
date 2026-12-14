@@ -226,6 +226,10 @@ static void test_live(void) {
     gbt_live_queue(&player, 0, 0);
     gbt_render(&player, buf, RATE / 10);
     CHECK(player.v[0].active && player.v[0].song_row == 0, "live: restart a stopped channel");
+    gbt_stop(&player);
+    gbt_live_queue(&player, 0, 1);
+    gbt_render(&player, buf, RATE / 10);
+    CHECK(player.playing && player.v[0].active && player.v[0].song_row == 1, "live: queue restarts a stopped player");
 }
 
 /* ---------------- song format ---------------- */
