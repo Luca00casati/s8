@@ -9,6 +9,7 @@
 #include "../demo.h"
 #include "../midi.h"
 #include "../gbsys.h"
+#include "../m3u.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -416,6 +417,28 @@ static void test_gbs(void) {
     CHECK(gb_sys_load_gbs(&gsys, (const uint8_t *)"GBX", 3, RATE) != 0, "bad gbs rejected");
 }
 
+static void test_m3u(void) {
+    static const char text[] =
+        "\xEF\xBB\xBF# a comment\r\n"
+        "CGB-BADE-USA.gbs::GBS,$00,BGM #01 - Steve Rockett - Aladdin - M-)2000-11-07 Crawfish\\, Ubisoft,0:29,,10\r\n"
+        "\r\n"
+        "music.gbs::GBS,12,Boss,1:02:03.5,-,0:05.25\n"
+        "song.nsf::NSF,1,not a gbs,1:00,,\n"
+        "nocolons line\n"
+        "music.gbs::GBS,$1F,No times,,,\n";
+    M3uEntry e[8];
+    int n = m3u_parse(text, e, 8);
+    CHECK(n == 3, "m3u: 3 GBS entries (got %d)", n);
+    if (n < 3) return;
+    CHECK(!strcmp(e[0].file, "CGB-BADE-USA.gbs") && e[0].track == 0 && e[0].time_ms == 29000 &&
+          e[0].fade_ms == 10000, "m3u entry 1: file/track/time/fade");
+    CHECK(!strcmp(e[0].title, "BGM #01 - Steve Rockett - Aladdin - M-)2000-11-07 Crawfish, Ubisoft"),
+          "m3u: \\, escape in title (%s)", e[0].title);
+    CHECK(e[1].track == 12 && e[1].time_ms == 3723500 && e[1].fade_ms == 5250, "m3u: decimal track, h:mm:ss.f");
+    CHECK(e[2].track == 31 && e[2].time_ms == -1 && e[2].fade_ms == -1, "m3u: $hex track, no times");
+    CHECK(m3u_time_ms("1:xx") == -1 && m3u_time_ms("") == -1 && m3u_time_ms("90") == 90000, "m3u time parsing");
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -475,7 +498,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB);
     const char *golden = "tests/golden.txt";

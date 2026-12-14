@@ -1,14 +1,19 @@
-/* gbs.c - play Game Boy music files (.gbs) on the emulated CPU + APU.
+/* gbs.c - play Game Boy music (.gbs files, or NEZplug .m3u playlists).
  *
- *   ./gbs FILE.gbs [track]                     play live (n/p: next/prev, q: quit)
- *   ./gbs FILE.gbs [track] -o out.wav [-s N]   render N seconds (default 120) to a .wav
- *   options: --cgb (Game Boy Color sound filter)
+ *   ./gbs FILE.gbs [track]                  play live (n/p: next/prev, q: quit)
+ *   ./gbs LIST.m3u [entry]                  play a playlist: each entry for its
+ *                                           length, faded out, then the next
+ *   ... -o out.wav [-s N]                   render instead (one track/entry;
+ *                                           -s seconds, default: entry length
+ *                                           or 120)
+ *   --cgb                                   run as a Game Boy Color
  *
- * Tracks are numbered from 1, like most players.
+ * Tracks and entries are numbered from 1, like most players.
  */
 #define _DEFAULT_SOURCE
 #include "gbsys.h"
 #include "gbtrack.h"                            /* gbt_write_wav */
+#include "m3u.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,18 +32,97 @@
 #include "third_party/miniaudio.h"
 
 #define RATE 44100
+#define MAX_ENTRIES 512
+#define DEFAULT_SECONDS 120
 
-static GbSys sys;                               /* owned by the audio thread while playing */
-static atomic_int want_track, cur_track;
-static int n_tracks;                            /* read-only copy for the UI thread */
+/* ---------------- what to play ---------------- */
+static M3uEntry entries[MAX_ENTRIES];
+static int n_entries, is_playlist, cgb;
+static char base_dir[1024];                     /* playlist directory */
+static char loaded_file[1400];                  /* .gbs currently in `sys` */
+
+/* Playback state. While the device runs, the audio thread owns `sys` and
+   `pos`; the UI thread changes them only with the device stopped, and
+   otherwise reads the published position and the `finished` flag. */
+static GbSys sys;
+static long long pos, play_frames, fade_frames; /* play_frames < 0: forever */
+static atomic_llong pos_pub;
+static atomic_int finished;
+static char cur_title[160];
+
+/* clear-line prefix, only when writing to a terminal */
+static const char *clr(FILE *f) { return isatty(fileno(f)) ? "\r\x1b[K" : ""; }
+
+static uint8_t *read_file(const char *path, long *size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    *size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *d = *size > 0 ? malloc((size_t)*size + 1) : NULL;
+    if (d && fread(d, 1, (size_t)*size, f) != (size_t)*size) { free(d); d = NULL; }
+    fclose(f);
+    if (d) d[*size] = 0;
+    return d;
+}
+
+/* load entry i (reading its .gbs only when it changes); 0 or -1 */
+static int load_entry(int i, int seconds_override) {
+    const M3uEntry *e = &entries[i];
+    char path[1400];
+    if (is_playlist && e->file[0] != '/') snprintf(path, sizeof path, "%s%s", base_dir, e->file);
+    else snprintf(path, sizeof path, "%s", e->file);
+    if (strcmp(path, loaded_file)) {
+        long size;
+        uint8_t *data = read_file(path, &size);
+        if (!data) { fprintf(stderr, "%scannot read %s\n", clr(stderr), path); return -1; }
+        int r = gb_sys_load_gbs(&sys, data, (size_t)size, RATE);
+        free(data);
+        if (r) { fprintf(stderr, "%s%s: not a supported .gbs file\n", clr(stderr), path); return -1; }
+        if (cgb) gb_sys_set_cgb(&sys, 1);
+        snprintf(loaded_file, sizeof loaded_file, "%s", path);
+    }
+    int track = e->track < sys.gbs.tracks ? e->track : sys.gbs.tracks - 1;
+    gb_sys_start_track(&sys, track);
+    pos = 0;
+    atomic_store(&pos_pub, 0);
+    if (seconds_override > 0) { play_frames = (long long)seconds_override * RATE; fade_frames = 0; }
+    else if (e->time_ms >= 0) {
+        play_frames = (long long)e->time_ms * RATE / 1000;
+        fade_frames = e->fade_ms > 0 ? (long long)e->fade_ms * RATE / 1000 : 0;
+    } else if (is_playlist) { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = 0; }
+    else { play_frames = -1; fade_frames = 0; }                /* single file: until you move on */
+    if (is_playlist && e->title[0]) snprintf(cur_title, sizeof cur_title, "%s", e->title);
+    else snprintf(cur_title, sizeof cur_title, "%s - track %d", sys.gbs.title, track + 1);
+    atomic_store(&finished, 0);
+    return 0;
+}
+
+/* render the next block of the current entry, with the fade-out */
+static void render(int16_t *out, int frames) {
+    gb_sys_run(&sys, out, frames);
+    if (play_frames >= 0) {
+        long long end = play_frames + fade_frames;
+        for (int i = 0; i < frames; i++) {
+            long long p = pos + i;
+            double g = p < play_frames ? 1.0 : p >= end ? 0.0
+                     : 1.0 - (double)(p - play_frames) / (double)fade_frames;
+            out[2 * i] = (int16_t)(out[2 * i] * g);
+            out[2 * i + 1] = (int16_t)(out[2 * i + 1] * g);
+        }
+        if (pos + frames >= end) atomic_store(&finished, 1);
+    }
+    pos += frames;
+    atomic_store(&pos_pub, pos);
+}
 
 static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev; (void)in;
-    int t = atomic_load(&want_track);
-    if (t != atomic_load(&cur_track)) { gb_sys_start_track(&sys, t); atomic_store(&cur_track, t); }
-    gb_sys_run(&sys, (int16_t *)out, (int)frames);
+    if (atomic_load(&finished)) { memset(out, 0, (size_t)frames * 4); return; }
+    render((int16_t *)out, (int)frames);
 }
 
+/* ---------------- terminal ---------------- */
 static struct termios saved_tio;
 static int raw_on;
 static void raw_off(void) {
@@ -57,59 +141,85 @@ static int read_key(int ms) {
     return read(STDIN_FILENO, &c, 1) == 1 ? c : -1;
 }
 
-static void show(void) {
-    printf("\r\x1b[Ktrack %d/%d   n next  p previous  q quit", atomic_load(&want_track) + 1, n_tracks);
+static void fmt_time(long long frames, char buf[32]) {
+    long s = (long)(frames / RATE);
+    snprintf(buf, 32, "%ld:%02ld", s / 60, s % 60);
+}
+
+/* status line; reads only UI-owned state and the published position */
+static void show(int i, int live) {
+    char len[32] = "", at[32];
+    if (play_frames >= 0) fmt_time(play_frames, len);
+    fmt_time(atomic_load(&pos_pub), at);
+    printf("%s%d/%d %.60s  %s%s%s", clr(stdout), i + 1, n_entries, cur_title, at, len[0] ? " / " : "", len);
+    if (live) printf("   n next  p prev  q quit");
+    else printf("\n");
     fflush(stdout);
+}
+
+static int usage(void) {
+    fprintf(stderr, "usage: gbs FILE.gbs|LIST.m3u [track|entry] [-o out.wav [-s seconds]] [--cgb]\n");
+    return 2;
 }
 
 int main(int argc, char **argv) {
     const char *file = NULL, *wav = NULL;
-    int track = -1, seconds = 120, cgb = 0;
+    int start = -1, seconds = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) seconds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
         else if (argv[i][0] != '-' && !file) file = argv[i];
-        else if (argv[i][0] != '-' && track < 0) track = atoi(argv[i]) - 1;
-        else { fprintf(stderr, "usage: gbs FILE.gbs [track] [-o out.wav [-s seconds]] [--cgb]\n"); return 2; }
+        else if (argv[i][0] != '-' && start < 0) start = atoi(argv[i]) - 1;
+        else return usage();
     }
-    if (!file) { fprintf(stderr, "usage: gbs FILE.gbs [track] [-o out.wav [-s seconds]] [--cgb]\n"); return 2; }
+    if (!file) return usage();
 
-    FILE *f = fopen(file, "rb");
-    if (!f) { perror(file); return 1; }
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *data = size > 0 ? malloc((size_t)size) : NULL;
-    if (!data || fread(data, 1, (size_t)size, f) != (size_t)size) { fclose(f); fprintf(stderr, "%s: read error\n", file); return 1; }
-    fclose(f);
-    if (gb_sys_load_gbs(&sys, data, (size_t)size, RATE)) { fprintf(stderr, "%s: not a supported .gbs file\n", file); return 1; }
-    free(data);
-    if (cgb) gb_sys_set_cgb(&sys, 1);                  /* kept across track changes */
-    if (track < 0) track = sys.gbs.first_track;
-    if (track >= sys.gbs.tracks) track = sys.gbs.tracks - 1;
-    gb_sys_start_track(&sys, track);
+    size_t fl = strlen(file);
+    is_playlist = fl > 4 && (!strcmp(file + fl - 4, ".m3u") || !strcmp(file + fl - 4, ".M3U"));
+    if (is_playlist) {
+        long size;
+        char *text = (char *)read_file(file, &size);
+        if (!text) { perror(file); return 1; }
+        n_entries = m3u_parse(text, entries, MAX_ENTRIES);
+        free(text);
+        if (!n_entries) { fprintf(stderr, "%s: no GBS entries\n", file); return 1; }
+        const char *slash = strrchr(file, '/');
+        if (slash) snprintf(base_dir, sizeof base_dir, "%.*s/", (int)(slash - file), file);
+    } else {
+        /* a plain .gbs: one entry per track, each played until you move on */
+        snprintf(entries[0].file, sizeof entries[0].file, "%s", file);
+        entries[0].time_ms = entries[0].fade_ms = -1;
+        n_entries = 1;
+        if (load_entry(0, seconds)) return 1;
+        n_entries = sys.gbs.tracks < MAX_ENTRIES ? sys.gbs.tracks : MAX_ENTRIES;
+        for (int t = 0; t < n_entries; t++) { entries[t] = entries[0]; entries[t].track = t; }
+        if (start < 0) start = sys.gbs.first_track;
+    }
+    if (start < 0) start = 0;
+    if (start >= n_entries) start = n_entries - 1;
+    if (load_entry(start, seconds)) return 1;
 
     printf("%s\n%s\n%s\n", sys.gbs.title, sys.gbs.author, sys.gbs.copyright);
-    printf("%d tracks, play driven by %s%s\n", sys.gbs.tracks, (sys.gbs.tac & 4) ? "the timer" : "vblank",
-           (sys.gbs.tac & 0x80) ? ", CGB double speed" : "");
+    printf("%d %s, play driven by %s%s\n", n_entries, is_playlist ? "playlist entries" : "tracks",
+           (sys.gbs.tac & 4) ? "the timer" : "vblank", (sys.gbs.tac & 0x80) ? ", CGB double speed" : "");
 
-    if (wav) {                                   /* offline render */
-        int frames = seconds * RATE;
+    if (wav) {                                   /* offline render of one entry */
+        if (play_frames < 0) { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = 0; }
+        int frames = (int)(play_frames + fade_frames);
         int16_t *pcm = malloc((size_t)frames * 4);
         if (!pcm) return 1;
-        gb_sys_run(&sys, pcm, frames);
+        render(pcm, frames);
         int r = gbt_write_wav(wav, pcm, frames, RATE);
         free(pcm);
         gb_sys_free(&sys);
         if (r) { perror(wav); return 1; }
-        printf("track %d: wrote %s (%d s)\n", track + 1, wav, seconds);
+        char t[32];
+        fmt_time(frames, t);
+        printf("%d/%d %s: wrote %s (%s)\n", start + 1, n_entries, cur_title, wav, t);
         return 0;
     }
 
-    n_tracks = sys.gbs.tracks;
-    atomic_store(&want_track, track);
-    atomic_store(&cur_track, track);
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     cfg.playback.format = ma_format_s16;
     cfg.playback.channels = 2;
@@ -120,9 +230,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "could not open an audio device\n");
         return 1;
     }
-    if (!isatty(STDIN_FILENO)) {                 /* headless: just play */
-        sleep((unsigned)seconds);
-    } else {
+    int live = isatty(STDIN_FILENO);
+    if (live) {
         tcgetattr(STDIN_FILENO, &saved_tio);
         struct termios t = saved_tio;
         t.c_lflag &= (tcflag_t)~(ICANON | ECHO);
@@ -131,13 +240,25 @@ int main(int argc, char **argv) {
         atexit(raw_off);
         signal(SIGINT, on_signal);
         signal(SIGTERM, on_signal);
-        show();
-        for (int c; (c = read_key(100)) != 'q'; ) {
-            int tr = atomic_load(&want_track);
-            if (c == 'n' && tr + 1 < n_tracks) atomic_store(&want_track, tr + 1);
-            if (c == 'p' && tr > 0) atomic_store(&want_track, tr - 1);
-            if (c == 'n' || c == 'p') show();
+    }
+    int cur = start, quit = 0;
+    if (!live) show(cur, 0);
+    while (!quit) {
+        int c = live ? read_key(200) : (usleep(100000), -1);
+        int next = cur, ended = atomic_load(&finished);
+        if (c == 'q') quit = 1;
+        else if (c == 'n' || ended) next = cur + 1;
+        else if (c == 'p') next = cur - 1;
+        if (next >= n_entries) { if (ended) quit = 1; next = n_entries - 1; }
+        if (next < 0) next = 0;
+        if (!quit && next != cur) {
+            ma_device_stop(&dev);                  /* the audio thread is idle after this */
+            if (load_entry(next, seconds) == 0) cur = next;
+            else load_entry(cur, seconds);
+            ma_device_start(&dev);
+            if (!live) show(cur, 0);
         }
+        if (live && !quit) show(cur, 1);
     }
     ma_device_uninit(&dev);
     gb_sys_free(&sys);

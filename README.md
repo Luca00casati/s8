@@ -89,7 +89,16 @@ thread as small patches through a lock-free queue (`s8audio.c`).
 ./gbs music.gbs            # play live: n / p next / previous track, q quit
 ./gbs music.gbs 3          # start at track 3
 ./gbs music.gbs 3 -o t3.wav -s 90   # render 90 s of track 3 to a .wav
+./gbs "music/01 Title.m3u"          # play a playlist (see below)
+./gbs list.m3u 4 -o t4.wav          # render entry 4 with its length and fade
 ```
+
+Playlists are NEZplug-style `.m3u` files, the kind that come with `.gbs`
+rips (`file.gbs::GBS,$00,Title,0:29,,10`): each entry names a `.gbs`
+(relative to the playlist), a track (`$hex` or decimal, from 0), a title,
+a length and a fade-out. The player plays each entry for its length, fades
+out, then moves on; `n` / `p` skip. Entries without a length play for two
+minutes.
 
 `.gbs` files hold a game's sound driver and music data; they run on the
 emulated CPU with a small built-in driver (init once, then play on the
