@@ -141,9 +141,13 @@ static int load_entry(int i, int seconds_override) {
         fade_frames = e->fade_ms > 0 ? (long long)e->fade_ms * RATE / 1000 : 0;
     } else { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = (long long)DEFAULT_FADE * RATE; }
     silent_frames = 0;
+    /* playlist titles read "Song - Composer - Game - (c) ...": keep the song */
     char raw[200];
-    if (is_playlist && e->title[0]) snprintf(raw, sizeof raw, "%s", e->title);
-    else snprintf(raw, sizeof raw, "%s - track %d", sys.gbs.title, track + 1);
+    if (is_playlist && e->title[0]) {
+        snprintf(raw, sizeof raw, "%s", e->title);
+        char *sep = strstr(raw, " - ");
+        if (sep && sep != raw) *sep = 0;
+    } else snprintf(raw, sizeof raw, "Track %d", track + 1);
     to_utf8(raw, cur_title, sizeof cur_title);
     atomic_store(&finished, 0);
     return 0;
@@ -228,7 +232,7 @@ static void show(int i, int live) {
     char len[32] = "", at[32];
     if (play_frames >= 0) fmt_time(play_frames, len);
     fmt_time(atomic_load(&pos_pub), at);
-    printf("%s%d/%d %.60s  %s%s%s", clr(stdout), i + 1, n_entries, cur_title, at, len[0] ? " / " : "", len);
+    printf("%s%d/%d  %s  %s%s%s", clr(stdout), i + 1, n_entries, cur_title, at, len[0] ? " / " : "", len);
     if (live) printf("%s   space pause  n next  p prev  q quit", atomic_load(&paused) ? "  [paused]" : "");
     else printf("\n");
     fflush(stdout);
