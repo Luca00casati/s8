@@ -166,9 +166,9 @@ enum { L_READB, L_PLAY, L_GO, L_NEXT, L_W, L_DONE, L_SKIP, L_LOOP };
 
 /* The driver, assembled at LOAD. Returns init/play addresses; the loop
    target (bank, address) is patched in by the caller at *loop_patch. */
-static int driver(Asm *a, int *init, int *play, int *loop_patch) {
+static int driver(Asm *a, int base, int *init, int *play, int *loop_patch) {
     memset(a, 0, sizeof *a);
-    *init = LOAD;                                   /* init: start of the data */
+    *init = base;                                   /* init: start of the data */
     B(a, 0xAF);                                                      /* xor a */
     B(a, 0xEA); W16(a, RAM_WAIT);                                    /* ld [wait],a */
     B(a, 0x3E); B(a, DATA_ROM / 0x4000);                             /* ld a,bank */
@@ -192,10 +192,10 @@ static int driver(Asm *a, int *init, int *play, int *loop_patch) {
     B(a, 0xEA); W16(a, 0x2000);                                      /* ld [2000],a */
     B(a, 0xF1);                                                      /* pop af */
     B(a, 0xC9);                                                      /* ret */
-    int readb = LOAD + a->label[L_READB];
+    int readb = base + a->label[L_READB];
 
     L(a, L_PLAY);                   /* play: one slot */
-    *play = LOAD + a->n;
+    *play = base + a->n;
     B(a, 0xFA); W16(a, RAM_WAIT);                                    /* ld a,[wait] */
     B(a, 0xB7);                                                      /* or a */
     JR(a, 0x28, L_GO);                                               /* jr z,.go */
@@ -295,6 +295,124 @@ static void encode_slots(const Log *log, size_t song_start, uint64_t end_clock, 
     emit(d, 0xFF);
 }
 
+/* Nintendo's boot logo: the boot ROM refuses cartridges without it, so every
+   Game Boy homebrew tool writes it into the header (as RGBDS's rgbfix does). */
+static const uint8_t BOOT_LOGO[48] = {
+    0xCE,0xED,0x66,0x66,0xCC,0x0D,0x00,0x0B,0x03,0x73,0x00,0x83,0x00,0x0C,0x00,0x0D,
+    0x00,0x08,0x11,0x1F,0x88,0x89,0x00,0x0E,0xDC,0xCC,0x6E,0xE6,0xDD,0xDD,0xD9,0x99,
+    0xBB,0xBB,0x67,0x63,0x6E,0x0E,0xEC,0xCC,0xDD,0xDC,0x99,0x9F,0xBB,0xB9,0x33,0x3E };
+
+int gbt_export_rom(const GbtSong *s, const char *path, const char *title) {
+    Log log;
+    size_t song_start;
+    uint64_t end_clock;
+    if (capture(s, &log, &song_start, &end_clock)) { free(log.w); return -1; }
+    Buf data = {0};
+    size_t loop_at = 0;
+    encode_slots(&log, song_start, end_clock, &data, &loop_at);
+    free(log.w);
+    if (data.failed) { free(data.b); return -1; }
+
+    size_t size = 0x8000;                               /* power of two, >= 32 KB */
+    while (size < DATA_ROM + data.n) size *= 2;
+    if (size > (size_t)8 << 20) { free(data.b); return -1; }   /* MBC5 maximum */
+    uint8_t *rom = calloc(1, size);
+    if (!rom) { free(data.b); return -1; }
+
+    /* start code at $0150, interrupt handler, then the driver */
+    Asm st;
+    memset(&st, 0, sizeof st);
+    enum { L_WAIT = 0, L_CLR = 1, L_LOOP2 = 2 };
+    B(&st, 0xF3);                                       /* di */
+    B(&st, 0x31); W16(&st, 0xDFFF);                     /* ld sp,$DFFF */
+    L(&st, L_WAIT);
+    B(&st, 0xF0); B(&st, 0x44);                         /* ldh a,[LY] */
+    B(&st, 0xFE); B(&st, 144);                          /* cp 144 */
+    B(&st, 0x38); B(&st, (uint8_t)(st.label[L_WAIT] - (st.n + 1)));   /* jr c,.wait */
+    B(&st, 0xAF);                                       /* xor a */
+    B(&st, 0xE0); B(&st, 0x40);                         /* ldh [LCDC],a: LCD off in vblank */
+    /* blank screen: tile 0 cleared, and the whole background map pointing
+       at it (the boot ROM left its logo there) */
+    B(&st, 0x21); W16(&st, 0x8000);                     /* ld hl,$8000 */
+    B(&st, 0x06); B(&st, 16);                           /* ld b,16 */
+    int clr0 = st.n;
+    B(&st, 0x22);                                       /* ld [hl+],a  (a = 0) */
+    B(&st, 0x05);                                       /* dec b */
+    B(&st, 0x20); B(&st, (uint8_t)(clr0 - (st.n + 1))); /* jr nz */
+    B(&st, 0x21); W16(&st, 0x9800);                     /* ld hl,$9800 */
+    B(&st, 0x01); W16(&st, 0x0400);                     /* ld bc,$0400 */
+    L(&st, L_CLR);
+    B(&st, 0xAF);                                       /* xor a */
+    B(&st, 0x22);                                       /* ld [hl+],a */
+    B(&st, 0x0B);                                       /* dec bc */
+    B(&st, 0x78);                                       /* ld a,b */
+    B(&st, 0xB1);                                       /* or c */
+    B(&st, 0x20); B(&st, (uint8_t)(st.label[L_CLR] - (st.n + 1)));    /* jr nz,.clr */
+    B(&st, 0x3E); B(&st, 0x91);                         /* ld a,$91 */
+    B(&st, 0xE0); B(&st, 0x40);                         /* ldh [LCDC],a: on, blank screen */
+    int call_init = st.n;
+    B(&st, 0xCD); W16(&st, 0);                          /* call init (patched) */
+    B(&st, 0x3E); B(&st, 256 - 8);                      /* ld a,248 */
+    B(&st, 0xE0); B(&st, 0x06);                         /* ldh [TMA],a */
+    B(&st, 0x3E); B(&st, 0x04);                         /* ld a,4: 4096 Hz -> 512 Hz */
+    B(&st, 0xE0); B(&st, 0x07);                         /* ldh [TAC],a */
+    B(&st, 0x3E); B(&st, 0x04);                         /* ld a,4 */
+    B(&st, 0xE0); B(&st, 0xFF);                         /* ldh [IE],a: timer */
+    B(&st, 0xAF);                                       /* xor a */
+    B(&st, 0xE0); B(&st, 0x0F);                         /* ldh [IF],a */
+    B(&st, 0xFB);                                       /* ei */
+    L(&st, L_LOOP2);
+    B(&st, 0x76);                                       /* halt */
+    B(&st, 0x18); B(&st, (uint8_t)(st.label[L_LOOP2] - (st.n + 1)));  /* jr .loop */
+    int isr = 0x150 + st.n;
+    B(&st, 0xF5); B(&st, 0xC5); B(&st, 0xD5); B(&st, 0xE5);   /* push af bc de hl */
+    int call_play = st.n;
+    B(&st, 0xCD); W16(&st, 0);                          /* call play (patched) */
+    B(&st, 0xE1); B(&st, 0xD1); B(&st, 0xC1); B(&st, 0xF1);   /* pop hl de bc af */
+    B(&st, 0xD9);                                       /* reti */
+    int drv_base = 0x150 + st.n;
+    Asm a;
+    int init, play, loop_patch;
+    driver(&a, drv_base, &init, &play, &loop_patch);
+    size_t loop_rom = DATA_ROM + loop_at;
+    a.b[loop_patch] = (uint8_t)(loop_rom / 0x4000);
+    a.b[loop_patch + 8] = (uint8_t)(0x4000 + loop_rom % 0x4000);
+    a.b[loop_patch + 10] = (uint8_t)((0x4000 + loop_rom % 0x4000) >> 8);
+    st.b[call_init + 1] = (uint8_t)init; st.b[call_init + 2] = (uint8_t)(init >> 8);
+    st.b[call_play + 1] = (uint8_t)play; st.b[call_play + 2] = (uint8_t)(play >> 8);
+
+    for (int v = 0x40; v <= 0x60; v += 8) rom[v] = 0xD9;   /* unused interrupts: reti */
+    rom[0x50] = 0xC3; rom[0x51] = (uint8_t)isr; rom[0x52] = (uint8_t)(isr >> 8);   /* timer */
+    rom[0x100] = 0x00; rom[0x101] = 0xC3; rom[0x102] = 0x50; rom[0x103] = 0x01;     /* nop; jp $150 */
+    memcpy(rom + 0x104, BOOT_LOGO, sizeof BOOT_LOGO);
+    for (int i = 0; i < 15 && title && title[i]; i++) {   /* title: upper-case ASCII */
+        char ch = title[i];
+        if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+        rom[0x134 + i] = (uint8_t)(ch >= 32 && ch < 127 ? ch : ' ');
+    }
+    rom[0x143] = 0x00;                                  /* DMG game */
+    rom[0x147] = 0x19;                                  /* MBC5 */
+    int code = 0;
+    while (((size_t)0x8000 << code) < size) code++;
+    rom[0x148] = (uint8_t)code;
+    rom[0x14A] = 0x01;                                  /* non-Japanese */
+    memcpy(rom + 0x150, st.b, (size_t)st.n);
+    memcpy(rom + drv_base, a.b, (size_t)a.n);
+    memcpy(rom + DATA_ROM, data.b, data.n);
+    free(data.b);
+    uint8_t x = 0;                                      /* header checksum (checked by the boot ROM) */
+    for (int i = 0x134; i <= 0x14C; i++) x = (uint8_t)(x - rom[i] - 1);
+    rom[0x14D] = x;
+    unsigned sum = 0;                                   /* global checksum (not checked) */
+    for (size_t i = 0; i < size; i++) if (i != 0x14E && i != 0x14F) sum += rom[i];
+    rom[0x14E] = (uint8_t)(sum >> 8); rom[0x14F] = (uint8_t)sum;
+
+    Buf o = { rom, size, size, 0 };
+    int r = save(path, &o);
+    free(rom);
+    return r;
+}
+
 static void str32(uint8_t *dst, const char *s) {
     memset(dst, 0, 32);
     for (int i = 0; s && s[i] && i < 31; i++) dst[i] = (uint8_t)s[i];
@@ -313,7 +431,7 @@ int gbt_export_gbs(const GbtSong *s, const char *path, const char *title) {
 
     Asm a;
     int init, play, loop_patch;
-    driver(&a, &init, &play, &loop_patch);
+    driver(&a, LOAD, &init, &play, &loop_patch);
     size_t loop_rom = DATA_ROM + loop_at;
     a.b[loop_patch] = (uint8_t)(loop_rom / 0x4000);
     a.b[loop_patch + 4 + 3 + 1] = (uint8_t)(0x4000 + loop_rom % 0x4000);          /* ld l,LO */

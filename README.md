@@ -107,10 +107,11 @@ vowel's first two formants within 7% of their targets, fricatives centred
 where they should be (S 4.9 kHz, SH 3.0 kHz). `--say` files are normalised,
 since one channel alone is only a quarter of the Game Boy's mix.
 
-## Exporting songs (`.vgm`, `.gbs`)
+## Exporting songs (`.vgm`, `.gbs`, `.gb`)
 
-`./song --vgm` / `--gbs`, or `Ctrl-E` in the editor with a `.vgm` / `.gbs`
-name, export a song played once through and looping back to the start.
+`./song --vgm` / `--gbs` / `--rom`, or `Ctrl-E` in the editor with a `.vgm`,
+`.gbs` or `.gb` name, export a song played once through and looping back to
+the start.
 
 - **VGM** is the sound register log at 44.1 kHz timing.
 - **GBS** is a real Game Boy program: a 123-byte sound driver (hand-assembled
@@ -120,6 +121,10 @@ name, export a song played once through and looping back to the start.
   On a DMG the CPU can't write wave RAM while channel 3 plays, so wave
   changes are wrapped as real drivers do it (DAC off, write, DAC on,
   retrigger); timing is quantised to 512 Hz.
+- **ROM** (`.gb`) is the same driver and data as a cartridge: MBC5 banking,
+  a valid header (boot logo and checksums, which the boot ROM checks) and a
+  blank screen. It boots and plays on the emulated machine; on hardware it
+  needs a flash cartridge. Not yet tried on a real Game Boy.
 - **Drum kits** stream samples ~358 times a second in step with the wave
   channel; that can't be reproduced by these formats, so songs with kits
   export with a warning and the kits sound wrong.
@@ -203,6 +208,7 @@ libraries:
 ./song --stems demo.s8 out.wav # also out_pu1/pu2/wav/noi.wav, one per channel
 ./song demo.s8 --vgm out.vgm   # export a .vgm register log
 ./song demo.s8 --gbs out.gbs   # export a .gbs: plays in any GBS player
+./song demo.s8 --rom out.gb    # export a Game Boy ROM: emulators, flash carts
 ./play demo.s8                 # just play, with jamming (--cgb, --seconds N)
 ```
 

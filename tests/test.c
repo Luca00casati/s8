@@ -588,7 +588,21 @@ static void test_export(void) {
     f = measure_freq(buf + 2 * 4410, RATE - 4410);
     CHECK(f > 439.5 && f < 440.5, "exported gbs still plays after looping (%.2f Hz)", f);
     gb_sys_free(&gsys); free(d);
-    remove(vp); remove(gp);
+    /* the same as a cartridge ROM: valid header, boots, plays */
+    const char *rp = "tests_tmp.gb";
+    CHECK(gbt_export_rom(&song, rp, "export test") == 0, "export rom");
+    d = slurp(rp, &n);
+    uint8_t hc = 0;
+    for (int i = 0x134; d && i <= 0x14C; i++) hc = (uint8_t)(hc - d[i] - 1);
+    CHECK(d && n >= 0x8000 && d[0x147] == 0x19 && d[0x14D] == hc && !memcmp(d + 0x134, "EXPORT TEST", 11),
+          "rom header (MBC5, checksum, title)");
+    memset(&gsys, 0, sizeof gsys);
+    CHECK(d && gb_sys_load_rom(&gsys, d, n, RATE) == 0, "rom loads");
+    gb_sys_run(&gsys, buf, RATE);
+    f = measure_freq(buf + 2 * 8820, RATE - 8820);
+    CHECK(f > 439.5 && f < 440.5 && gsys.cpu.halted && (gsys.io[0x40] & 0x80), "rom boots, LCD on, plays A-4 (%.2f Hz)", f);
+    gb_sys_free(&gsys); free(d);
+    remove(vp); remove(gp); remove(rp);
     demo_song(&song);
     CHECK(gbt_song_uses_kits(&song), "the demo's kit section is detected");
 }

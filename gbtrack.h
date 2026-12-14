@@ -287,6 +287,9 @@ int  gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate);
  * Drum kits can't be exported faithfully (see gbt_song_uses_kits). */
 int  gbt_export_vgm(const GbtSong *s, const char *path, const char *title);
 int  gbt_export_gbs(const GbtSong *s, const char *path, const char *title);
+/* The same driver and data as a Game Boy cartridge ROM (MBC5, blank
+ * screen): runs on hardware via a flash cart, and in any emulator. */
+int  gbt_export_rom(const GbtSong *s, const char *path, const char *title);
 int  gbt_song_uses_kits(const GbtSong *s);
 
 #ifdef __cplusplus

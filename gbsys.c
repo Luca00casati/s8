@@ -134,7 +134,10 @@ static uint8_t bus_read(void *user, uint16_t a) {
 static void bus_write(void *user, uint16_t a, uint8_t v) {
     GbSys *s = user;
     if (a < 0x8000) {                                         /* MBC1 / GBS bank select */
-        if (a >= 0x2000 && a < 0x4000) {
+        int mbc5 = !s->is_gbs && s->rom_size > 0x147 && s->rom[0x147] >= 0x19 && s->rom[0x147] <= 0x1E;
+        if (mbc5 && a >= 0x2000 && a < 0x3000) {     /* MBC5: 8-bit bank, bank 0 allowed */
+            s->rom_bank = s->banks ? v % s->banks : 0;
+        } else if (a >= 0x2000 && a < 0x4000 && !mbc5) {
             int bank = s->is_gbs ? v : (v & 0x1F);
             if (bank == 0) bank = 1;
             s->rom_bank = s->banks ? bank % s->banks : 1;

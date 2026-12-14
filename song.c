@@ -5,7 +5,8 @@
  *   ./song --stems my.s8 out.wav    also write out_pu1.wav ... out_noi.wav
  *   ./song -o out.wav               choose the output file (any form)
  *   ./song my.s8 --vgm out.vgm      export a .vgm register log
- *   ./song my.s8 --gbs out.gbs      export a .gbs (plays in GBS players / on hardware)
+ *   ./song my.s8 --gbs out.gbs      export a .gbs (plays in GBS players)
+ *   ./song my.s8 --rom out.gb       export a Game Boy ROM (hardware, emulators)
  *   ./song --save-demo demo.s8      write the built-in demo as a .s8 file
  *   ./song --say "HH AH L OW" [-o out.wav] [--pitch 110]
  *                                   speak a word (ARPAbet) as the tracker plays it
@@ -23,7 +24,7 @@ static GbtSong song;
 
 static int usage(void) {
     fprintf(stderr, "usage: song [--cgb] [--loops N] [--stems] [-o out.wav] [song.s8 [out.wav]]\n"
-                    "       song [song.s8] --vgm out.vgm | --gbs out.gbs\n"
+                    "       song [song.s8] --vgm out.vgm | --gbs out.gbs | --rom out.gb\n"
                     "       song --say \"HH AH L OW\" [-o out.wav] [--pitch HZ]\n"
                     "       song --save-demo out.s8\n");
     return 2;
@@ -41,7 +42,7 @@ static int render(const char *path, int model, int loops, unsigned mask) {
 }
 
 int main(int argc, char **argv) {
-    const char *in = NULL, *out = "song.wav", *vgm = NULL, *gbs = NULL, *say = NULL;
+    const char *in = NULL, *out = "song.wav", *vgm = NULL, *gbs = NULL, *rom = NULL, *say = NULL;
     int pitch = 110;
     int cgb = 0, loops = 2, stems = 0, nfiles = 0;
     for (int i = 1; i < argc; i++) {
@@ -58,6 +59,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "--vgm") && i + 1 < argc) vgm = argv[++i];
         else if (!strcmp(argv[i], "--gbs") && i + 1 < argc) gbs = argv[++i];
+        else if (!strcmp(argv[i], "--rom") && i + 1 < argc) rom = argv[++i];
         else if (!strcmp(argv[i], "--say") && i + 1 < argc) say = argv[++i];
         else if (!strcmp(argv[i], "--pitch") && i + 1 < argc) pitch = atoi(argv[++i]);
         else if (argv[i][0] == '-') return usage();
@@ -95,12 +97,19 @@ int main(int argc, char **argv) {
         if (gbt_song_load(&song, in, err, sizeof err)) { fprintf(stderr, "%s: %s\n", in, err); return 1; }
     } else demo_song(&song);
 
-    if (vgm || gbs) {
-        const char *title = in ? in : "s8 demo";
+    if (vgm || gbs || rom) {
+        char title[64] = "s8 demo";                  /* the file's name, without folders or .s8 */
+        if (in) {
+            const char *b = strrchr(in, '/');
+            snprintf(title, sizeof title, "%s", b ? b + 1 : in);
+            char *dot = strrchr(title, '.');
+            if (dot && dot != title) *dot = 0;
+        }
         if (gbt_song_uses_kits(&song))
             fprintf(stderr, "warning: drum kits can't be exported faithfully (they stream samples)\n");
         if (vgm) { if (gbt_export_vgm(&song, vgm, title)) { perror(vgm); return 1; } printf("wrote %s\n", vgm); }
         if (gbs) { if (gbt_export_gbs(&song, gbs, title)) { perror(gbs); return 1; } printf("wrote %s\n", gbs); }
+        if (rom) { if (gbt_export_rom(&song, rom, title)) { perror(rom); return 1; } printf("wrote %s\n", rom); }
         return 0;
     }
     int model = cgb ? GB_MODEL_CGB : GB_MODEL_DMG;
