@@ -103,10 +103,14 @@ track: opening one of those plays the whole folder in name order, starting
 there. Tracks without a length play for 2:30 with an 8 s fade, and any
 track ends after 3 s of silence.
 
-By default `gbs` applies a gentle 90 Hz bass cut, like common GBS players
-(measured against a reference recording of Pokemon Blue: with it, tempo,
-pitch, channel balance and frequency balance all match). `--lowcut 0`
-gives the raw chip output.
+`gbs` shapes its output like common GBS players: a gentle 90 Hz bass cut,
+a 13 kHz treble roll-off, and the DMG output filter for every model.
+Checked against a reference recording of Pokemon Blue and, with libgme as a
+reference, across nine tracks of Pokemon Blue, Bubble Bobble and Aladdin
+(GBC): timing and note envelopes are identical, pitch is within about a
+cent, and every frequency band from 100 Hz to 15 kHz is within 1 dB.
+`--lowcut 0 --highcut 0` gives the raw chip output; `--cgb-filter` uses
+Pan Docs' CGB output filter on Color rips (much less bass).
 
 `.gbs` files hold a game's sound driver and music data; they run on the
 emulated CPU with a small built-in driver (init once, then play on the

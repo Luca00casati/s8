@@ -11,8 +11,12 @@
  *                                           -s seconds, default: entry length
  *                                           or 120)
  *   --cgb                                   run as a Game Boy Color
- *   --lowcut HZ                             bass cut (default 90, like common
- *                                           players and rips; 0 = raw chip)
+ *   --cgb-filter                            CGB rips: use the CGB output filter
+ *                                           (Pan Docs; much less bass) instead of
+ *                                           the DMG one that players use
+ *   --lowcut HZ / --highcut HZ              output tone: bass cut (default 90)
+ *                                           and treble roll-off (default 13000),
+ *                                           matching common GBS players; 0 = off
  *
  * Tracks and entries are numbered from 1, like most players.
  */
@@ -49,7 +53,7 @@
 
 /* ---------------- what to play ---------------- */
 static M3uEntry entries[MAX_ENTRIES];
-static int n_entries, is_playlist, cgb;
+static int n_entries, is_playlist, cgb, cgb_filter;
 static char base_dir[1024];                     /* playlist directory */
 static char loaded_file[1400];                  /* .gbs currently in `sys` */
 
@@ -62,6 +66,17 @@ static atomic_llong pos_pub;
 static atomic_int finished, paused;
 static long long silent_frames;
 static double lowcut_hz = 90, lc_a, lc_x[2], lc_y[2];   /* one-pole high-pass */
+static double highcut_hz = 13000;                       /* 2-pole Butterworth low-pass */
+static double hc_b0, hc_b1, hc_b2, hc_a1, hc_a2, hc_z1[2], hc_z2[2];
+
+static void tone_init(void) {
+    if (lowcut_hz > 0) lc_a = exp(-2 * M_PI * lowcut_hz / RATE);
+    if (highcut_hz > 0 && highcut_hz < RATE / 2) {      /* RBJ cookbook low-pass, Q = 1/sqrt(2) */
+        double w = 2 * M_PI * highcut_hz / RATE, cw = cos(w), al = sin(w) / (2 * M_SQRT1_2), a0 = 1 + al;
+        hc_b0 = (1 - cw) / 2 / a0; hc_b1 = (1 - cw) / a0; hc_b2 = hc_b0;
+        hc_a1 = -2 * cw / a0; hc_a2 = (1 - al) / a0;
+    } else highcut_hz = 0;
+}
 static char cur_title[160];
 
 /* clear-line prefix, only when writing to a terminal */
@@ -117,6 +132,7 @@ static int load_entry(int i, int seconds_override) {
     }
     int track = e->track < sys.gbs.tracks ? e->track : sys.gbs.tracks - 1;
     gb_sys_start_track(&sys, track);
+    if (!cgb_filter) gb_apu_set_output_filter(&sys.apu, GB_MODEL_DMG);   /* like reference players */
     pos = 0;
     atomic_store(&pos_pub, 0);
     if (seconds_override > 0) { play_frames = (long long)seconds_override * RATE; fade_frames = 0; }
@@ -136,11 +152,21 @@ static int load_entry(int i, int seconds_override) {
 /* render the next block of the current entry, with the fade-out */
 static void render(int16_t *out, int frames) {
     gb_sys_run(&sys, out, frames);
-    if (lowcut_hz > 0)                                  /* bass cut */
+    if (lowcut_hz > 0 || highcut_hz > 0)                /* output tone */
         for (int i = 0; i < 2 * frames; i++) {
             int ch = i & 1;
-            double x = out[i], y = lc_a * (lc_y[ch] + x - lc_x[ch]);
-            lc_x[ch] = x; lc_y[ch] = y;
+            double y = out[i];
+            if (lowcut_hz > 0) {
+                double x = y;
+                y = lc_a * (lc_y[ch] + x - lc_x[ch]);
+                lc_x[ch] = x; lc_y[ch] = y;
+            }
+            if (highcut_hz > 0) {                       /* transposed direct form II */
+                double x = y;
+                y = hc_b0 * x + hc_z1[ch];
+                hc_z1[ch] = hc_b1 * x - hc_a1 * y + hc_z2[ch];
+                hc_z2[ch] = hc_b2 * x - hc_a2 * y;
+            }
             out[i] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
         }
     if (play_frames >= 0) {
@@ -246,7 +272,7 @@ static int load_album(const char *dir, const char *first) {
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: gbs FILE.gbs|LIST.m3u|FOLDER [track|entry] [-o out.wav [-s seconds]] [--cgb] [--lowcut HZ]\n");
+    fprintf(stderr, "usage: gbs FILE.gbs|LIST.m3u|FOLDER [track|entry] [-o out.wav [-s seconds]] [--cgb] [--cgb-filter] [--lowcut HZ] [--highcut HZ]\n");
     return 2;
 }
 
@@ -257,13 +283,15 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) seconds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
+        else if (!strcmp(argv[i], "--cgb-filter")) cgb_filter = 1;
         else if (!strcmp(argv[i], "--lowcut") && i + 1 < argc) lowcut_hz = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--highcut") && i + 1 < argc) highcut_hz = atof(argv[++i]);
         else if (argv[i][0] != '-' && !file) file = argv[i];
         else if (argv[i][0] != '-' && start < 0) start = atoi(argv[i]) - 1;
         else return usage();
     }
     if (!file) return usage();
-    if (lowcut_hz > 0) lc_a = exp(-2 * M_PI * lowcut_hz / RATE);
+    tone_init();
 
     size_t fl = strlen(file);
     struct stat stt;

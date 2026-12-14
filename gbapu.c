@@ -405,15 +405,19 @@ void gb_apu_render(GbApu *a, int16_t *out, int frames) {
 void gb_apu_set_gain(GbApu *a, float gain) { a->gain = gain; }
 
 /* output capacitor charge factor per CPU clock -> per output sample */
-static void set_filter(GbApu *a) {
-    double per_clock = a->model == GB_MODEL_CGB ? 0.998943 : 0.999958;
+static void set_filter_for(GbApu *a, int model) {
+    double per_clock = model == GB_MODEL_CGB ? 0.998943 : 0.999958;
     a->hp_charge = (float)m_exp(m_log(per_clock) * GB_CPU_HZ / a->sample_rate);
 }
+
+static void set_filter(GbApu *a) { set_filter_for(a, a->model); }
 
 void gb_apu_set_model(GbApu *a, int model) {
     a->model = model == GB_MODEL_CGB ? GB_MODEL_CGB : GB_MODEL_DMG;
     set_filter(a);
 }
+
+void gb_apu_set_output_filter(GbApu *a, int model) { set_filter_for(a, model); }
 
 void gb_apu_init(GbApu *a, int sample_rate) {
     memset(a, 0, sizeof *a);

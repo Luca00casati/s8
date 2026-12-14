@@ -81,6 +81,10 @@ void    gb_apu_set_gain(GbApu *apu, float gain);
  * Both models emulate "zombie mode": writing NRx2 while a channel plays
  * changes its volume without a retrigger (used for click-free volume). */
 void    gb_apu_set_model(GbApu *apu, int model);
+/* Only the output high-pass ("capacitor") of a model: DMG ~28 Hz, CGB per
+ * Pan Docs (0.998943 per clock, a much stronger cut). gb_apu_set_model sets
+ * it too; call this after it to mix and match. */
+void    gb_apu_set_output_filter(GbApu *apu, int model);
 
 #ifdef __cplusplus
 }
