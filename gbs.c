@@ -14,9 +14,9 @@
  *                                           -s seconds, default: entry length
  *                                           or 120)
  *   --cgb                                   run as a Game Boy Color
- *   --cgb-filter                            CGB rips: use the CGB output filter
- *                                           (Pan Docs; much less bass) instead of
- *                                           the DMG one that players use
+ *   --cgb-filter                            use Pan Docs' CGB output filter (much
+ *                                           less bass) instead of the DMG one that
+ *                                           SameBoy, libgme and players use
  *   --tone raw|player|speaker               output tone preset (default player:
  *                                           like common GBS players; speaker: a
  *                                           rough take on the built-in speaker)
@@ -158,7 +158,7 @@ static int load_entry(int i, int seconds_override) {
     }
     int track = e->track < sys.gbs.tracks ? e->track : sys.gbs.tracks - 1;
     gb_sys_start_track(&sys, track);
-    if (!cgb_filter) gb_apu_set_output_filter(&sys.apu, GB_MODEL_DMG);   /* like reference players */
+    if (cgb_filter) gb_apu_set_output_filter(&sys.apu, GB_MODEL_CGB);    /* Pan Docs' CGB factor */
     pos = 0;
     atomic_store(&pos_pub, 0);
     if (seconds_override > 0) { play_frames = (long long)seconds_override * RATE; fade_frames = 0; }

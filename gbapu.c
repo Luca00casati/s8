@@ -411,11 +411,13 @@ static void set_filter_for(GbApu *a, int model) {
     a->hp_charge = (float)m_exp(m_log(per_clock) * GB_CPU_HZ / a->sample_rate);
 }
 
-static void set_filter(GbApu *a) { set_filter_for(a, a->model); }
+static void set_filter(GbApu *a) { set_filter_for(a, GB_MODEL_DMG); }
 
+/* The model changes the chip's behaviour, not the output filter: SameBoy,
+   libgme and GBS rips all use the DMG capacitor (0.999958) for every model.
+   Pan Docs' CGB factor stays available via gb_apu_set_output_filter. */
 void gb_apu_set_model(GbApu *a, int model) {
     a->model = model == GB_MODEL_CGB ? GB_MODEL_CGB : GB_MODEL_DMG;
-    set_filter(a);
 }
 
 void gb_apu_set_output_filter(GbApu *a, int model) { set_filter_for(a, model); }

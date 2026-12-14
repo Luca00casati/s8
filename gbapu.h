@@ -81,13 +81,13 @@ uint8_t gb_apu_read(const GbApu *apu, uint16_t addr);
 void    gb_apu_render(GbApu *apu, int16_t *out, int frames);
 /* Output gain, 1.0 = default (full mix reaches about -3 dBFS). */
 void    gb_apu_set_gain(GbApu *apu, float gain);
-/* DMG or CGB: output filter, power-off/length behaviour, PCM registers.
+/* DMG or CGB: power-off/length behaviour, wave RAM access, PCM registers.
  * Both models emulate "zombie mode": writing NRx2 while a channel plays
  * changes its volume without a retrigger (used for click-free volume). */
 void    gb_apu_set_model(GbApu *apu, int model);
-/* Only the output high-pass ("capacitor") of a model: DMG ~28 Hz, CGB per
- * Pan Docs (0.998943 per clock, a much stronger cut). gb_apu_set_model sets
- * it too; call this after it to mix and match. */
+/* The output high-pass ("capacitor"). The default, for every model, is the
+ * DMG one (~28 Hz), as in SameBoy and libgme. GB_MODEL_CGB selects Pan Docs'
+ * CGB factor (0.998943 per clock, a much stronger cut, ~700 Hz). */
 void    gb_apu_set_output_filter(GbApu *apu, int model);
 /* Write wave RAM directly, even while channel 3 plays (a sound driver's
  * shortcut; on a DMG the CPU couldn't). Reported to write_hook. */
