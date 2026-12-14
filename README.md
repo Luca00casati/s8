@@ -86,7 +86,7 @@ thread as small patches through a lock-free queue (`s8audio.c`).
 ## Game Boy music files (`./gbs`)
 
 ```sh
-./gbs music.gbs            # play live: n / p next / previous track, q quit
+./gbs music.gbs            # play live: space pause, n / p next / previous, q quit
 ./gbs music.gbs 3          # start at track 3
 ./gbs music.gbs 3 -o t3.wav -s 90   # render 90 s of track 3 to a .wav
 ./gbs "music/01 Title.m3u"          # play a playlist (see below)

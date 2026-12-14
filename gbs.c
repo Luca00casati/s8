@@ -1,6 +1,7 @@
 /* gbs.c - play Game Boy music (.gbs files, or NEZplug .m3u playlists).
  *
- *   ./gbs FILE.gbs [track]                  play live (n/p: next/prev, q: quit)
+ *   ./gbs FILE.gbs [track]                  play live (space: pause, n/p: next/prev,
+ *                                           q: quit)
  *   ./gbs LIST.m3u [entry]                  play a playlist: each entry for its
  *                                           length, faded out, then the next
  *   ... -o out.wav [-s N]                   render instead (one track/entry;
@@ -47,7 +48,7 @@ static char loaded_file[1400];                  /* .gbs currently in `sys` */
 static GbSys sys;
 static long long pos, play_frames, fade_frames; /* play_frames < 0: forever */
 static atomic_llong pos_pub;
-static atomic_int finished;
+static atomic_int finished, paused;
 static char cur_title[160];
 
 /* clear-line prefix, only when writing to a terminal */
@@ -139,7 +140,10 @@ static void render(int16_t *out, int frames) {
 
 static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev; (void)in;
-    if (atomic_load(&finished)) { memset(out, 0, (size_t)frames * 4); return; }
+    if (atomic_load(&finished) || atomic_load(&paused)) {   /* silence; time stands still */
+        memset(out, 0, (size_t)frames * 4);
+        return;
+    }
     render((int16_t *)out, (int)frames);
 }
 
@@ -173,7 +177,7 @@ static void show(int i, int live) {
     if (play_frames >= 0) fmt_time(play_frames, len);
     fmt_time(atomic_load(&pos_pub), at);
     printf("%s%d/%d %.60s  %s%s%s", clr(stdout), i + 1, n_entries, cur_title, at, len[0] ? " / " : "", len);
-    if (live) printf("   n next  p prev  q quit");
+    if (live) printf("%s   space pause  n next  p prev  q quit", atomic_load(&paused) ? "  [paused]" : "");
     else printf("\n");
     fflush(stdout);
 }
@@ -271,6 +275,7 @@ int main(int argc, char **argv) {
         int c = live ? read_key(200) : (usleep(100000), -1);
         int next = cur, ended = atomic_load(&finished);
         if (c == 'q') quit = 1;
+        else if (c == ' ') atomic_store(&paused, !atomic_load(&paused));
         else if (c == 'n' || ended) next = cur + 1;
         else if (c == 'p') next = cur - 1;
         if (next >= n_entries) { if (ended) quit = 1; next = n_entries - 1; }
