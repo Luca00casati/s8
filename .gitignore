@@ -11,3 +11,6 @@ tests/cxx_check
 *.wav
 /nob
 /nob.old
+tests/romtest
+tests/roms/
+/gbs

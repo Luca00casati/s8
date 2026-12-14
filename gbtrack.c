@@ -453,8 +453,11 @@ static void update_pan(GbtPlayer *p) {
     if (nr51 != p->nr51) { p->nr51 = nr51; wr(p, 0xFF25, nr51); }
 }
 
+/* Wave RAM is written directly, like the kit streamer does: on a DMG the
+   CPU can't reach wave RAM while channel 3 plays (a real driver would
+   stop the channel, which clicks). */
 static void load_wave(GbtPlayer *p, int idx) {
-    for (int i = 0; i < 16; i++) wr(p, (uint16_t)(0xFF30 + i), p->song->waves[idx & 255][i]);
+    memcpy(p->apu.wave, p->song->waves[idx & 255], 16);
 }
 
 static void load_instr(GbtPlayer *p, int ch, int i) {

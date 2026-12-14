@@ -35,6 +35,7 @@ typedef struct {
     int triggered;                   /* set by every trigger (hook support)    */
     int sw_period, sw_down, sw_shift, sw_timer, sw_en, sw_shadow, sw_negated;
     int wave_pos, wave_shift, wave_sample;   /* wave                           */
+    uint64_t wave_read_at;           /* clock of the last wave RAM read        */
     uint16_t lfsr;                   /* noise                                  */
     int width7, div, shift;
 } GbChannel;
@@ -56,6 +57,7 @@ struct GbApu {
 
     /* band-limited output stage */
     uint64_t pos, pos_step;          /* 32.32 sample position / per CPU clock  */
+    uint64_t clock;                  /* CPU clocks emulated so far             */
     int last_l, last_r;              /* last mixed level, integer units        */
     float kernel[GB_BLIP_PHASES][GB_BLIP_WIDTH];
     float buf[2][GB_CHUNK + GB_BLIP_WIDTH];

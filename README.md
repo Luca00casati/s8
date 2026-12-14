@@ -12,6 +12,9 @@ A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
 - **`.s8`**: a plain-text song format you can read, diff and write by hand.
 - **`editor`**: a terminal tracker editor: edit while the song plays.
 - **`play`**: a minimal real-time player with keyboard jamming.
+- **`gbcpu` / `gbsys`**: the Game Boy CPU (SM83, M-cycle accurate) and enough
+  of the machine to run sound code: memory, banking, timer, interrupts.
+- **`gbs`**: a player for `.gbs` Game Boy music files.
 
 ## Build
 
@@ -20,8 +23,10 @@ so all you need is a C compiler.
 
 ```sh
 cc -o nob nob.c   # once; nob rebuilds itself when nob.c changes
-./nob             # builds libs8.a, ./editor, ./song and ./play
+./nob             # builds libs8.a, ./editor, ./song, ./play and ./gbs
 ./nob test        # all tests
+./nob fetch-roms  # download blargg's test ROMs into tests/roms (curl)
+./nob romtest     # run them on the emulated CPU
 ./nob clean
 ```
 
@@ -77,6 +82,19 @@ drums (`b`).
 
 The UI and audio threads never share a lock: edits travel to the audio
 thread as small patches through a lock-free queue (`s8audio.c`).
+
+## Game Boy music files (`./gbs`)
+
+```sh
+./gbs music.gbs            # play live: n / p next / previous track, q quit
+./gbs music.gbs 3          # start at track 3
+./gbs music.gbs 3 -o t3.wav -s 90   # render 90 s of track 3 to a .wav
+```
+
+`.gbs` files hold a game's sound driver and music data; they run on the
+emulated CPU with a small built-in driver (init once, then play on the
+timer or vertical-blank interrupt, as the file asks). No `.gbs` files are
+included: use your own.
 
 ## MIDI
 
@@ -181,6 +199,11 @@ imports your own samples (resampled to ~11.46 kHz, 4-bit). Notes pick the
 sample: C-3 = slot 0, C#3 = slot 1, and so on.
 
 ## Tests
+
+`./nob romtest` runs blargg's test ROMs on the emulated machine (fetch them
+with `./nob fetch-roms`; they are not part of this repository). All 24 pass:
+`cpu_instrs` 01-11, `instr_timing` and `dmg_sound` 01-12, including the
+DMG wave RAM access quirks (09, 10, 12).
 
 `./nob test` runs three suites (the third checks the headers from C++). `tests/accuracy.c` ports the cases of blargg's
 `dmg_sound` test ROMs (registers, length counters, trigger, sweep, overflow,

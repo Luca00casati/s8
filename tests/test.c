@@ -8,6 +8,7 @@
 #include "../gbtrack.h"
 #include "../demo.h"
 #include "../midi.h"
+#include "../gbsys.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -337,6 +338,53 @@ static void test_clock_sync(void) {
     CHECK(!player.v[0].playing, "note off releases the channel");
 }
 
+/* A tiny hand-assembled .gbs: init stores the track number at C001 and
+   powers up pulse 1; play counts its calls at C000 and retriggers a note. */
+static size_t make_gbs(uint8_t *out, int tma, int tac) {
+    static const uint8_t code[] = {
+        /* 0400 init */
+        0xEA,0x01,0xC0, 0x3E,0x80, 0xE0,0x26, 0x3E,0x77, 0xE0,0x24, 0x3E,0xFF, 0xE0,0x25,
+        0x3E,0x80, 0xE0,0x11, 0x3E,0xF0, 0xE0,0x12, 0xAF, 0xEA,0x00,0xC0, 0xC9,
+        0,0,0,0,
+        /* 0420 play */
+        0xFA,0x00,0xC0, 0x3C, 0xEA,0x00,0xC0, 0xE6,0x07, 0xC6,0xC0, 0xE0,0x13,
+        0x3E,0x87, 0xE0,0x14, 0xC9 };
+    memset(out, 0, 0x70);
+    memcpy(out, "GBS", 3);
+    out[3] = 1; out[4] = 2; out[5] = 1;                       /* version, 2 tracks, first 1 */
+    out[6] = 0x00; out[7] = 0x04;                             /* load 0400 */
+    out[8] = 0x00; out[9] = 0x04;                             /* init 0400 */
+    out[10] = 0x20; out[11] = 0x04;                           /* play 0420 */
+    out[12] = 0xFE; out[13] = 0xFF;                           /* SP FFFE */
+    out[14] = (uint8_t)tma; out[15] = (uint8_t)tac;
+    memcpy(out + 0x10, "s8 test", 7);
+    memcpy(out + 0x70, code, sizeof code);
+    return 0x70 + sizeof code;
+}
+
+static GbSys gsys;
+
+static void test_gbs(void) {
+    static uint8_t file[512];
+    for (int timer = 0; timer < 2; timer++) {
+        size_t n = timer ? make_gbs(file, 256 - 64, 4) : make_gbs(file, 0, 0);   /* 64 Hz or vblank */
+        CHECK(gb_sys_load_gbs(&gsys, file, n, RATE) == 0, "gbs loads");
+        CHECK(gsys.gbs.tracks == 2 && !strcmp(gsys.gbs.title, "s8 test"), "gbs header");
+        gb_sys_start_track(&gsys, 1);
+        gb_sys_run(&gsys, buf, RATE);
+        int calls = gsys.wram[0];
+        int want = timer ? 64 : 60;
+        CHECK(gsys.wram[1] == 1, "gbs init got track 1 in A (%d)", gsys.wram[1]);
+        CHECK(calls >= want - 2 && calls <= want + 1, "gbs play rate %s: %d calls/s, want ~%d",
+              timer ? "timer" : "vblank", calls, want);
+        long e = 0;
+        for (int i = 0; i < RATE; i++) e += buf[2 * i] > 0 ? buf[2 * i] : -buf[2 * i];
+        CHECK(e / RATE > 500, "gbs makes sound (mean level %ld)", e / RATE);
+    }
+    gb_sys_free(&gsys);
+    CHECK(gb_sys_load_gbs(&gsys, (const uint8_t *)"GBX", 3, RATE) != 0, "bad gbs rejected");
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -396,7 +444,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync();
+        test_midi_parser(); test_clock_sync(); test_gbs();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB);
     const char *golden = "tests/golden.txt";

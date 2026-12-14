@@ -7,6 +7,8 @@
  *                   ./nob install [--prefix /usr/local] [--destdir DIR]
  *                   ./nob uninstall [--prefix ...] [--destdir ...]
  *                   ./nob clean
+ *                   ./nob fetch-roms       download blargg's test ROMs (needs curl)
+ *                   ./nob romtest          run the ROMs in tests/roms on the CPU
  * nob rebuilds itself when nob.c changes. CC and CXX are honoured.
  */
 #define NOB_IMPLEMENTATION
@@ -16,10 +18,10 @@
 #define CFLAGS "-std=c99", "-O2", "-Wall", "-Wextra", "-Wpedantic"
 
 /* The sound library: no dependencies, not even libm. */
-static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c" };
-static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h" };
+static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", "gbcpu.c", "gbsys.c" };
+static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h" };
 /* Every object is rebuilt when any of these change (simple and safe). */
-static const char *ALL_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "demo.h", "s8audio.h" };
+static const char *ALL_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "demo.h", "s8audio.h" };
 #define LIB "libs8.a"
 /* miniaudio needs these; the library itself does not */
 #define AUDIO_LIBS "-lpthread", "-lm", "-ldl"
@@ -84,17 +86,26 @@ static bool build_lib(Cmd *cmd) {
 }
 
 /* link a program: main source + extra objects + libs8.a [+ audio libs] */
-static bool link_prog(Cmd *cmd, const char *out, const char *src, bool audio, bool cplusplus) {
-    const char *extra[] = { LIB, "demo.o", "s8audio.o", "miniaudio_impl.o" };
-    size_t n_extra = audio ? 4 : cplusplus ? 1 : 2;
+enum { P_PLAIN = 0, P_AUDIO = 1, P_CXX = 2, P_GBS = 4 };
+static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
+    bool audio = kind & (P_AUDIO | P_GBS), tracker_audio = kind & P_AUDIO;
+    bool cplusplus = kind & P_CXX, demo = !cplusplus && !(kind & P_GBS);
+    const char *extra[4];
+    size_t n_extra = 0;
+    extra[n_extra++] = LIB;
+    if (demo) extra[n_extra++] = "demo.o";
+    if (tracker_audio) extra[n_extra++] = "s8audio.o";
+    if (audio) extra[n_extra++] = "miniaudio_impl.o";
     int r = stale(out, src, extra, n_extra);
     if (r < 0) return false;
     if (r == 0) return true;
     if (cplusplus) cmd_append(cmd, cxx(), "-std=c++11", "-Wall", "-Wextra");
     else cmd_append(cmd, cc(), CFLAGS);
+    if (kind & P_GBS) cmd_append(cmd, "-std=c11");          /* C11 atomics */
     cmd_append(cmd, "-o", out, src);
-    if (audio) cmd_append(cmd, "s8audio.o", "miniaudio_impl.o");
-    if (!cplusplus) cmd_append(cmd, "demo.o");
+    if (tracker_audio) cmd_append(cmd, "s8audio.o");
+    if (audio) cmd_append(cmd, "miniaudio_impl.o");
+    if (demo) cmd_append(cmd, "demo.o");
     cmd_append(cmd, LIB);
     if (audio) cmd_append(cmd, AUDIO_LIBS);
     return cmd_run(cmd);
@@ -102,16 +113,18 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, bool audio, bo
 
 static bool build_all(Cmd *cmd) {
     return build_lib(cmd)
-        && link_prog(cmd, "song", "song.c", false, false)        /* no -lm: libm-free */
-        && link_prog(cmd, "play", "play.c", true, false)
-        && link_prog(cmd, "editor", "editor.c", true, false);
+        && link_prog(cmd, "song", "song.c", P_PLAIN)              /* no -lm: libm-free */
+        && link_prog(cmd, "play", "play.c", P_AUDIO)
+        && link_prog(cmd, "editor", "editor.c", P_AUDIO)
+        && link_prog(cmd, "gbs", "gbs.c", P_GBS);
 }
 
 static bool build_tests(Cmd *cmd) {
     return build_lib(cmd)
-        && link_prog(cmd, "tests/run_tests", "tests/test.c", false, false)   /* no -lm */
-        && link_prog(cmd, "tests/run_accuracy", "tests/accuracy.c", false, false)
-        && link_prog(cmd, "tests/cxx_check", "tests/cxx_check.cpp", false, true);
+        && link_prog(cmd, "tests/run_tests", "tests/test.c", P_PLAIN)         /* no -lm */
+        && link_prog(cmd, "tests/run_accuracy", "tests/accuracy.c", P_PLAIN)
+        && link_prog(cmd, "tests/romtest", "tests/romtest.c", P_PLAIN)
+        && link_prog(cmd, "tests/cxx_check", "tests/cxx_check.cpp", P_CXX);
 }
 
 static bool run_tests(Cmd *cmd) {
@@ -181,10 +194,66 @@ static bool install(Cmd *cmd, const char *prefix, const char *destdir, bool remo
     return ok;
 }
 
+/* ---------------- test ROMs ---------------- */
+#define ROM_BASE "https://raw.githubusercontent.com/retrio/gb-test-roms/master/"
+static const char *ROMS[][2] = {   /* local name, path in blargg's gb-test-roms */
+    { "cpu-01-special.gb", "cpu_instrs/individual/01-special.gb" },
+    { "cpu-02-interrupts.gb", "cpu_instrs/individual/02-interrupts.gb" },
+    { "cpu-03-op sp,hl.gb", "cpu_instrs/individual/03-op%20sp,hl.gb" },
+    { "cpu-04-op r,imm.gb", "cpu_instrs/individual/04-op%20r,imm.gb" },
+    { "cpu-05-op rp.gb", "cpu_instrs/individual/05-op%20rp.gb" },
+    { "cpu-06-ld r,r.gb", "cpu_instrs/individual/06-ld%20r,r.gb" },
+    { "cpu-07-jr,jp,call,ret,rst.gb", "cpu_instrs/individual/07-jr,jp,call,ret,rst.gb" },
+    { "cpu-08-misc instrs.gb", "cpu_instrs/individual/08-misc%20instrs.gb" },
+    { "cpu-09-op r,r.gb", "cpu_instrs/individual/09-op%20r,r.gb" },
+    { "cpu-10-bit ops.gb", "cpu_instrs/individual/10-bit%20ops.gb" },
+    { "cpu-11-op a,(hl).gb", "cpu_instrs/individual/11-op%20a,(hl).gb" },
+    { "cpu-instr_timing.gb", "instr_timing/instr_timing.gb" },
+    { "snd-01-registers.gb", "dmg_sound/rom_singles/01-registers.gb" },
+    { "snd-02-len ctr.gb", "dmg_sound/rom_singles/02-len%20ctr.gb" },
+    { "snd-03-trigger.gb", "dmg_sound/rom_singles/03-trigger.gb" },
+    { "snd-04-sweep.gb", "dmg_sound/rom_singles/04-sweep.gb" },
+    { "snd-05-sweep details.gb", "dmg_sound/rom_singles/05-sweep%20details.gb" },
+    { "snd-06-overflow on trigger.gb", "dmg_sound/rom_singles/06-overflow%20on%20trigger.gb" },
+    { "snd-07-len sweep period sync.gb", "dmg_sound/rom_singles/07-len%20sweep%20period%20sync.gb" },
+    { "snd-08-len ctr during power.gb", "dmg_sound/rom_singles/08-len%20ctr%20during%20power.gb" },
+    { "snd-09-wave read while on.gb", "dmg_sound/rom_singles/09-wave%20read%20while%20on.gb" },
+    { "snd-10-wave trigger while on.gb", "dmg_sound/rom_singles/10-wave%20trigger%20while%20on.gb" },
+    { "snd-11-regs after power.gb", "dmg_sound/rom_singles/11-regs%20after%20power.gb" },
+    { "snd-12-wave write while on.gb", "dmg_sound/rom_singles/12-wave%20write%20while%20on.gb" },
+};
+
+static bool fetch_roms(Cmd *cmd) {
+    if (!mkdir_p("tests/roms")) return false;
+    for (size_t i = 0; i < ARRAY_LEN(ROMS); i++) {
+        const char *out = temp_sprintf("tests/roms/%s", ROMS[i][0]);
+        if (file_exists(out) == 1) continue;
+        cmd_append(cmd, "curl", "-fsSL", "-o", out, temp_sprintf(ROM_BASE "%s", ROMS[i][1]));
+        if (!cmd_run(cmd)) return false;
+    }
+    nob_log(INFO, "%zu test ROMs in tests/roms", ARRAY_LEN(ROMS));
+    return true;
+}
+
+static bool rom_tests(Cmd *cmd) {
+    if (!build_tests(cmd)) return false;
+    int passed = 0, ran = 0;
+    for (size_t i = 0; i < ARRAY_LEN(ROMS); i++) {
+        const char *rom = temp_sprintf("tests/roms/%s", ROMS[i][0]);
+        if (file_exists(rom) != 1) continue;
+        ran++;
+        cmd_append(cmd, "./tests/romtest", rom, "60");
+        if (cmd_run(cmd)) passed++;
+    }
+    if (!ran) { nob_log(ERROR, "no ROMs in tests/roms: run ./nob fetch-roms first"); return false; }
+    nob_log(INFO, "%d/%d test ROMs passed", passed, ran);
+    return passed == ran;
+}
+
 static void clean(void) {
     static const char *files[] = {
-        "song", "play", "editor", "song.wav", LIB, "demo.o", "s8audio.o", "miniaudio_impl.o",
-        "tests/run_tests", "tests/run_accuracy", "tests/cxx_check" };
+        "song", "play", "editor", "gbs", "song.wav", LIB, "demo.o", "s8audio.o", "miniaudio_impl.o",
+        "tests/run_tests", "tests/run_accuracy", "tests/romtest", "tests/cxx_check" };
     for (size_t i = 0; i < ARRAY_LEN(files); i++) if (file_exists(files[i]) == 1) delete_file(files[i]);
     for (size_t i = 0; i < ARRAY_LEN(LIB_SRC); i++) {
         const char *o = obj_of(LIB_SRC[i]);
@@ -193,7 +262,7 @@ static void clean(void) {
 }
 
 static int usage(const char *prog) {
-    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean]\n"
+    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest]\n"
                     "       install/uninstall options: --prefix DIR (default /usr/local), --destdir DIR\n", prog);
     return 2;
 }
@@ -221,6 +290,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "install")) ok = install(&cmd, prefix, destdir, false);
     else if (!strcmp(what, "uninstall")) ok = install(&cmd, prefix, destdir, true);
     else if (!strcmp(what, "clean")) { clean(); ok = true; }
+    else if (!strcmp(what, "fetch-roms")) ok = fetch_roms(&cmd);
+    else if (!strcmp(what, "romtest")) ok = rom_tests(&cmd);
     else return usage(prog);
     return ok ? 0 : 1;
 }

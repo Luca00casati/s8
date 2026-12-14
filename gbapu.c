@@ -3,6 +3,19 @@
 #include <string.h>
 
 #define NEVER (1 << 30)              /* timer value for "does not clock"       */
+/* Wave channel timing, pinned down by blargg's dmg_sound 09, 10 and 12:
+   - after a trigger, the first wave RAM read comes 4 clocks later than a
+     normal sample period;
+   - the CPU's wave RAM access lands 2 clocks before the end of its M-cycle,
+     and on DMG only reaches wave RAM in the same 2 MHz cycle as a channel read;
+   - retriggering at the exact clock of a read corrupts wave RAM. */
+#define WAVE_TRIGGER_DELAY 4
+#define CPU_ACCESS_OFFSET  2
+
+/* DMG: did the wave channel read wave RAM in the CPU access's 2 MHz cycle? */
+static int wave_access_ok(const GbApu *a) {
+    return a->clock - CPU_ACCESS_OFFSET - a->ch[2].wave_read_at < 2;
+}
 #define MIX_MAX 480                  /* 4 channels * 15 * 8 (master volume)    */
 
 static const uint8_t DUTY[4][8] = {
@@ -140,7 +153,14 @@ static void trigger(GbApu *a, int n) {
         if (c->sw_shift) sweep_calc(c);
         /* fallthrough */
     case 1: c->timer = (2048 - c->freq) * 4; break;
-    case 2: c->timer = (2048 - c->freq) * 2 + 6; c->wave_pos = 0; break; /* sample buffer kept */
+    case 2:
+        /* DMG: retriggering while the channel reads a byte corrupts wave RAM */
+        if (a->model == GB_MODEL_DMG && c->enabled && c->wave_read_at == a->clock) {
+            int off = (c->wave_pos >> 1) & 15;           /* the byte just read */
+            if (off < 4) a->wave[0] = a->wave[off];
+            else memcpy(a->wave, a->wave + (off & ~3), 4);
+        }
+        c->timer = (2048 - c->freq) * 2 + WAVE_TRIGGER_DELAY; c->wave_pos = 0; break; /* buffer kept */
     case 3: c->timer = noise_period(c); c->lfsr = 0x7FFF; break;
     }
 }
@@ -182,6 +202,11 @@ static void power_off(GbApu *a) {
 void gb_apu_write(GbApu *a, uint16_t addr, uint8_t v) {
     if (addr < 0xFF10 || addr > 0xFF3F) return;
     if (addr >= 0xFF30) {
+        GbChannel *w = &a->ch[2];
+        if (w->enabled) {          /* playing: only the byte being read, and on DMG only then */
+            if (a->model == GB_MODEL_CGB || wave_access_ok(a)) a->wave[w->wave_pos >> 1] = v;
+            return;
+        }
         a->wave[addr - 0xFF30] = v;
         return;
     }
@@ -241,7 +266,12 @@ uint8_t gb_apu_read(const GbApu *a, uint16_t addr) {
         int i = (addr - 0xFF76) * 2;
         return (uint8_t)(chan_digital(a, i) | chan_digital(a, i + 1) << 4);
     }
-    if (addr >= 0xFF30 && addr <= 0xFF3F) return a->wave[addr - 0xFF30];
+    if (addr >= 0xFF30 && addr <= 0xFF3F) {
+        const GbChannel *w = &a->ch[2];
+        if (!w->enabled) return a->wave[addr - 0xFF30];
+        if (a->model == GB_MODEL_CGB || wave_access_ok(a)) return a->wave[w->wave_pos >> 1];
+        return 0xFF;
+    }
     if (addr < 0xFF10 || addr > 0xFF2F) return 0xFF;
     if (addr == 0xFF26) {
         uint8_t s = (uint8_t)(a->power << 7) | 0x70;
@@ -293,6 +323,7 @@ static void frame_sequencer(GbApu *a) {
 
 /* ---------- event-driven core ---------- */
 static void advance(GbApu *a, int clocks) {
+    a->clock += (uint64_t)clocks;
     a->fs_timer -= clocks;
     for (int i = 0; i < 4; i++) if (a->ch[i].enabled) a->ch[i].timer -= clocks;
     a->pos += (uint64_t)clocks * a->pos_step;
@@ -319,6 +350,7 @@ static void run_until(GbApu *a, uint64_t end) {
         if (c->enabled && c->timer <= 0) {
             c->timer += (2048 - c->freq) * 2;
             c->wave_pos = (c->wave_pos + 1) & 31;
+            c->wave_read_at = a->clock;
             c->triggered = 0;
             if (c->wave_pos == 0 && a->wave_hook) a->wave_hook(a->hook_user, a);
             if (!c->triggered) {             /* a retrigger keeps the old sample */

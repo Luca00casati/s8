@@ -1,0 +1,65 @@
+/* gbsys.h - a Game Boy without a screen: CPU + memory + timer + APU.
+ *
+ * Enough of the machine to run sound code: cartridge ROMs (test ROMs,
+ * MBC1-style banking, cartridge RAM) and .gbs music files. Video is only
+ * timing (LY, STAT, the vertical blank interrupt); nothing is drawn.
+ * Serial output is captured as text (blargg's test ROMs report there).
+ *
+ * The APU is kept in step with the CPU: it is advanced to the CPU's clock
+ * before every sound register access.
+ */
+#ifndef GBSYS_H
+#define GBSYS_H
+#include <stddef.h>
+#include <stdint.h>
+#include "gbapu.h"
+#include "gbcpu.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    char title[33], author[33], copyright[33];
+    int tracks, first_track;          /* first_track is 0-based */
+    uint16_t load, init, play, sp;
+    uint8_t tma, tac;
+} GbsInfo;
+
+typedef struct {
+    GbCpu cpu;
+    GbApu apu;
+    uint8_t *rom;                     /* whole cartridge image (malloc'd) */
+    size_t rom_size;
+    int rom_bank, banks;
+    uint8_t vram[0x2000], wram[0x2000], eram[0x2000], oam[0xA0], hram[0x7F];
+    uint8_t io[0x80], ie;
+    uint16_t div;                     /* internal 16-bit divider; DIV = div >> 8 */
+    uint8_t tima, tma, tac;
+    uint32_t lcd_clock;               /* position within the 70224-clock frame */
+    /* audio */
+    int sample_rate;
+    uint64_t frames_done;             /* APU frames rendered so far */
+    int16_t *pcm;                     /* rendered, not yet returned (stereo) */
+    int pcm_len, pcm_cap;
+    /* serial port output */
+    char serial[8192];
+    int serial_len;
+    /* .gbs */
+    int is_gbs;
+    GbsInfo gbs;
+} GbSys;
+
+/* Load a cartridge ROM (e.g. a test ROM) and reset. Returns 0 or -1. */
+int  gb_sys_load_rom(GbSys *s, const uint8_t *data, size_t size, int sample_rate);
+/* Load a .gbs file and start its first track. Returns 0 or -1. */
+int  gb_sys_load_gbs(GbSys *s, const uint8_t *data, size_t size, int sample_rate);
+/* .gbs: restart with another track (0-based). */
+void gb_sys_start_track(GbSys *s, int track);
+/* Run until `frames` stereo frames are produced (out may be NULL). */
+void gb_sys_run(GbSys *s, int16_t *out, int frames);
+void gb_sys_free(GbSys *s);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
