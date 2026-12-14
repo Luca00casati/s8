@@ -492,6 +492,26 @@ static uint32_t render_hash(int model) {
     return h;
 }
 
+/* the hand-made GBS through the whole machine (CPU, timer, APU): normal
+   speed on vblank, then CGB double speed on the timer */
+static uint32_t gbs_hash(void) {
+    static uint8_t file[512];
+    uint32_t h = 2166136261u;
+    gb_sys_free(&gsys);
+    memset(&gsys, 0, sizeof gsys);              /* fresh machine: no settings left by other tests */
+    for (int pass = 0; pass < 2; pass++) {
+        size_t n = pass ? make_gbs(file, 256 - 128, 0x84) : make_gbs(file, 0, 0);
+        gb_sys_load_gbs(&gsys, file, n, RATE);
+        gb_sys_start_track(&gsys, 1);
+        for (int i = 0; i < 2 * RATE / 1024; i++) {
+            gb_sys_run(&gsys, buf, 1024);
+            h = fnv1a(buf, 1024 * 4, h);
+        }
+    }
+    gb_sys_free(&gsys);
+    return h;
+}
+
 int main(int argc, char **argv) {
     int write_golden = argc > 1 && !strcmp(argv[1], "--write-golden");
     if (!write_golden) {
@@ -500,24 +520,25 @@ int main(int argc, char **argv) {
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
         test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u();
     }
-    uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB);
+    uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";
     if (write_golden) {
         FILE *f = fopen(golden, "w");
         if (!f) { perror(golden); return 1; }
-        fprintf(f, "%08X %08X\n", dmg, cgb);
+        fprintf(f, "%08X %08X %08X\n", dmg, cgb, gbs);
         fclose(f);
-        printf("wrote %s: %08X %08X\n", golden, dmg, cgb);
+        printf("wrote %s: %08X %08X %08X\n", golden, dmg, cgb, gbs);
         return 0;
     }
-    unsigned gd = 0, gc = 0;
+    unsigned gd = 0, gc = 0, gg = 0;
     FILE *f = fopen(golden, "r");
-    int have = f && fscanf(f, "%X %X", &gd, &gc) == 2;
+    int have = f && fscanf(f, "%X %X %X", &gd, &gc, &gg) == 3;
     if (f) fclose(f);
     CHECK(have, "read %s (run `./nob golden`)", golden);
     if (have) {
         CHECK(dmg == gd, "demo render (DMG) %08X, golden %08X", dmg, gd);
         CHECK(cgb == gc, "demo render (CGB) %08X, golden %08X", cgb, gc);
+        CHECK(gbs == gg, "GBS render (CPU + timer + APU) %08X, golden %08X", gbs, gg);
     }
     printf("%d/%d checks passed\n", checks - failures, checks);
     return failures != 0;

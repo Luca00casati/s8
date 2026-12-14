@@ -268,5 +268,6 @@ void gb_sys_run(GbSys *s, int16_t *out, int frames) {
 
 void gb_sys_free(GbSys *s) {
     free(s->rom); free(s->pcm);
-    s->rom = NULL; s->pcm = NULL;
+    s->rom = NULL; s->rom_size = 0;
+    s->pcm = NULL; s->pcm_len = s->pcm_cap = 0;   /* the GbSys can be loaded again */
 }
