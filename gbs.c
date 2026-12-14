@@ -66,6 +66,25 @@ static uint8_t *read_file(const char *path, long *size) {
     return d;
 }
 
+/* Playlists and .gbs headers are often Latin-1 (the (c) sign is A9):
+   convert to UTF-8 unless the text already is valid UTF-8. */
+static void to_utf8(const char *in, char *out, size_t size) {
+    const unsigned char *s = (const unsigned char *)in;
+    int valid = 1;
+    for (size_t i = 0; s[i] && valid; ) {
+        int n = s[i] < 0x80 ? 0 : (s[i] & 0xE0) == 0xC0 ? 1 : (s[i] & 0xF0) == 0xE0 ? 2 : (s[i] & 0xF8) == 0xF0 ? 3 : -1;
+        if (n < 0) { valid = 0; break; }
+        for (int k = 1; k <= n; k++) if ((s[i + k] & 0xC0) != 0x80) valid = 0;
+        i += (size_t)n + 1;
+    }
+    size_t o = 0;
+    for (size_t i = 0; s[i] && o + 3 < size; i++) {
+        if (valid || s[i] < 0x80) out[o++] = (char)s[i];
+        else { out[o++] = (char)(0xC0 | s[i] >> 6); out[o++] = (char)(0x80 | (s[i] & 0x3F)); }
+    }
+    out[o] = 0;
+}
+
 /* load entry i (reading its .gbs only when it changes); 0 or -1 */
 static int load_entry(int i, int seconds_override) {
     const M3uEntry *e = &entries[i];
@@ -92,8 +111,10 @@ static int load_entry(int i, int seconds_override) {
         fade_frames = e->fade_ms > 0 ? (long long)e->fade_ms * RATE / 1000 : 0;
     } else if (is_playlist) { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = 0; }
     else { play_frames = -1; fade_frames = 0; }                /* single file: until you move on */
-    if (is_playlist && e->title[0]) snprintf(cur_title, sizeof cur_title, "%s", e->title);
-    else snprintf(cur_title, sizeof cur_title, "%s - track %d", sys.gbs.title, track + 1);
+    char raw[200];
+    if (is_playlist && e->title[0]) snprintf(raw, sizeof raw, "%s", e->title);
+    else snprintf(raw, sizeof raw, "%s - track %d", sys.gbs.title, track + 1);
+    to_utf8(raw, cur_title, sizeof cur_title);
     atomic_store(&finished, 0);
     return 0;
 }
@@ -200,7 +221,10 @@ int main(int argc, char **argv) {
     if (start >= n_entries) start = n_entries - 1;
     if (load_entry(start, seconds)) return 1;
 
-    printf("%s\n%s\n%s\n", sys.gbs.title, sys.gbs.author, sys.gbs.copyright);
+    char t1[100], t2[100], t3[100];
+    to_utf8(sys.gbs.title, t1, sizeof t1); to_utf8(sys.gbs.author, t2, sizeof t2);
+    to_utf8(sys.gbs.copyright, t3, sizeof t3);
+    printf("%s\n%s\n%s\n", t1, t2, t3);
     printf("%d %s, play driven by %s%s\n", n_entries, is_playlist ? "playlist entries" : "tracks",
            (sys.gbs.tac & 4) ? "the timer" : "vblank", (sys.gbs.tac & 0x80) ? ", CGB double speed" : "");
 
