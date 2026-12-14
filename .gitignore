@@ -1,7 +1,7 @@
 # build outputs
 song
 play
-test
+tests/run_tests
 *.o
 # rendered audio / scratch files
 *.wav

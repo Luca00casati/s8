@@ -1,0 +1,312 @@
+/* tests/test.c - regression tests. Run with `make test`.
+ *
+ * The last test hashes the rendered demo song and compares it with
+ * tests/golden.txt. If you change the sound on purpose, run `make golden`.
+ * (The hash assumes the same float behaviour as the machine that wrote it;
+ * other compilers/CPUs may need their own golden.)
+ */
+#include "../gbtrack.h"
+#include "../demo.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures, checks;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; \
+    printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+#define RATE 44100
+static int16_t buf[2 * RATE * 2];
+static GbtSong song, song2;
+static GbtPlayer player, player2;
+
+/* rising zero crossings of the left channel -> frequency */
+static double measure_freq(const int16_t *pcm, int frames) {
+    int c = 0, first = -1, last = -1;
+    for (int i = 1; i < frames; i++)
+        if (pcm[2 * (i - 1)] < 0 && pcm[2 * i] >= 0) { if (first < 0) first = i; last = i; c++; }
+    return c > 1 ? (c - 1) * (double)RATE / (last - first) : 0;
+}
+
+static uint32_t fnv1a(const void *data, size_t n, uint32_t h) {
+    const uint8_t *p = data;
+    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+
+/* ---------------- emulator ---------------- */
+static void test_registers(void) {
+    static GbApu apu;
+    gb_apu_init(&apu, RATE);
+    gb_apu_write(&apu, 0xFF11, 0x00);
+    CHECK(gb_apu_read(&apu, 0xFF11) == 0x3F, "NR11 reads 0x3F, got %02X", gb_apu_read(&apu, 0xFF11));
+    CHECK(gb_apu_read(&apu, 0xFF13) == 0xFF, "NR13 is write-only");
+    CHECK(gb_apu_read(&apu, 0xFF26) == 0xF0, "NR52 idle = F0, got %02X", gb_apu_read(&apu, 0xFF26));
+    gb_apu_write(&apu, 0xFF12, 0xF0);
+    gb_apu_write(&apu, 0xFF14, 0x80);
+    CHECK(gb_apu_read(&apu, 0xFF26) == 0xF1, "NR52 shows ch1 on, got %02X", gb_apu_read(&apu, 0xFF26));
+    gb_apu_write(&apu, 0xFF12, 0x00);                         /* DAC off */
+    CHECK(!(gb_apu_read(&apu, 0xFF26) & 1), "DAC off disables channel");
+    gb_apu_write(&apu, 0xFF30, 0xAB);
+    CHECK(gb_apu_read(&apu, 0xFF30) == 0xAB, "wave RAM readable");
+}
+
+static void test_power(void) {
+    static GbApu apu;
+    for (int model = GB_MODEL_DMG; model <= GB_MODEL_CGB; model++) {
+        gb_apu_init(&apu, RATE);
+        gb_apu_set_model(&apu, model);
+        gb_apu_write(&apu, 0xFF11, 0x20);                      /* length 32 */
+        gb_apu_write(&apu, 0xFF26, 0x00);                      /* power off */
+        CHECK(gb_apu_read(&apu, 0xFF26) == 0x70, "NR52 off = 70");
+        CHECK(gb_apu_read(&apu, 0xFF24) == 0x00, "registers cleared at power off");
+        gb_apu_write(&apu, 0xFF24, 0x77);
+        CHECK(gb_apu_read(&apu, 0xFF24) == 0x00, "writes ignored while off");
+        int len = apu.ch[0].length;
+        CHECK(model == GB_MODEL_DMG ? len == 32 : len == 0, "length after power off (%s): %d",
+              model == GB_MODEL_DMG ? "DMG keeps" : "CGB clears", len);
+    }
+}
+
+static void test_length(void) {
+    static GbApu apu;
+    gb_apu_init(&apu, RATE);
+    gb_apu_write(&apu, 0xFF12, 0xF0);
+    gb_apu_write(&apu, 0xFF11, 63);                           /* 1 step left */
+    gb_apu_write(&apu, 0xFF14, 0xC0);                         /* trigger + length enable */
+    gb_apu_render(&apu, buf, RATE / 100);                     /* 10 ms > 1/256 s */
+    CHECK(!(gb_apu_read(&apu, 0xFF26) & 1), "length counter stops channel");
+}
+
+static void test_zombie(void) {
+    static GbApu apu;
+    gb_apu_init(&apu, RATE);
+    gb_apu_write(&apu, 0xFF12, 0x58);                         /* vol 5, up, period 0 */
+    gb_apu_write(&apu, 0xFF14, 0x80);
+    for (int i = 0; i < 3; i++) gb_apu_write(&apu, 0xFF12, 0x08);
+    CHECK(apu.ch[0].vol == 8, "zombie mode: 5 + 3 writes = 8, got %d", apu.ch[0].vol);
+    for (int i = 0; i < 10; i++) gb_apu_write(&apu, 0xFF12, 0x08);
+    CHECK(apu.ch[0].vol == 2, "zombie mode wraps mod 16, got %d", apu.ch[0].vol);
+}
+
+static void test_cgb_pcm(void) {
+    static GbApu apu;
+    gb_apu_init(&apu, RATE);
+    gb_apu_set_model(&apu, GB_MODEL_CGB);
+    gb_apu_write(&apu, 0xFF12, 0xF0);
+    gb_apu_write(&apu, 0xFF11, 0xC0);                         /* 75% duty */
+    gb_apu_write(&apu, 0xFF14, 0x87);
+    int seen = 0;
+    for (int i = 0; i < 50; i++) { gb_apu_render(&apu, buf, 7); seen |= gb_apu_read(&apu, 0xFF76) & 15; }
+    CHECK(seen == 15, "PCM12 shows ch1 output, got %X", seen);
+}
+
+/* ---------------- tracker ---------------- */
+static void test_pitch(void) {
+    gbt_song_init(&song);
+    song.instr[0].envelope = 0xF0;
+    uint8_t sine[32];
+    gbt_wave_shape(sine, GBT_WAVE_SINE, 0);
+    gbt_wave_set(&song, 0, sine);
+    gbt_init(&player, &song, RATE);
+    gbt_note(&player, GBT_PU1, 69, 0);                        /* A-4 */
+    gbt_render(&player, buf, RATE);
+    double f = measure_freq(buf + 2 * 4410, RATE - 4410);
+    CHECK(f > 439.5 && f < 440.5, "PU1 A-4 = %.2f Hz", f);
+    gbt_init(&player, &song, RATE);
+    gbt_note(&player, GBT_WAV, 45, 0);                        /* A-2 */
+    gbt_render(&player, buf, RATE);
+    f = measure_freq(buf + 2 * 4410, RATE - 4410);
+    CHECK(f > 109.8 && f < 110.2, "WAV A-2 = %.2f Hz", f);
+}
+
+static void test_table_zombie_volume(void) {
+    gbt_song_init(&song);
+    song.instr[0].envelope = 0xF0;                            /* constant volume */
+    song.instr[0].table = 0;
+    gbt_table_row(&song, 0, 0, GBT_NONE, 0, 0, 0, 0, 0);
+    gbt_table_row(&song, 0, 1, 6, 0, 'H', 1, 0, 0);           /* vol 6, hold */
+    gbt_init(&player, &song, RATE);
+    gbt_note(&player, GBT_PU1, 60, 0);
+    gbt_render(&player, buf, RATE / 10);
+    CHECK(player.apu.ch[0].vol == 6, "table volume via zombie mode, vol %d", player.apu.ch[0].vol);
+    CHECK(gb_apu_read(&player.apu, 0xFF12) == 0x08, "NRx2 holds zombie value (no retrigger)");
+}
+
+static int kit_plays_and_stops(int grit, int layered) {
+    gbt_song_init(&song);
+    gbt_kit_builtin(&song, 0);
+    gbt_kit_builtin(&song, 1);
+    song.instr[0].kit = 0;
+    song.instr[0].kit_grit = (uint8_t)grit;
+    if (layered) { song.instr[0].kit2 = 1; song.instr[0].kit2_offset = 1; }
+    gbt_init(&player, &song, RATE);
+    gbt_note(&player, GBT_WAV, GBT_KIT_NOTE(GBT_KIT_KICK), 0);
+    gbt_render(&player, buf, RATE / 10);
+    long e = 0;
+    for (int i = 0; i < RATE / 10; i++) e += buf[2 * i] > 0 ? buf[2 * i] : -buf[2 * i];
+    int playing_early = player.v[GBT_WAV].playing;
+    gbt_render(&player, buf, RATE);
+    return e > 1000L * (RATE / 10) && playing_early && !player.v[GBT_WAV].playing;
+}
+
+static void test_kits(void) {
+    gbt_song_init(&song);
+    gbt_kit_builtin(&song, 0);
+    int filled = 0;
+    for (int s = 0; s < GBT_KIT_SLOTS; s++) filled += song.kits[0].length[s] > 0;
+    CHECK(filled == GBT_KIT_BUILTIN_COUNT, "builtin kit fills %d slots", filled);
+    CHECK(kit_plays_and_stops(0, 0), "kit hit plays and stops");
+    CHECK(kit_plays_and_stops(1, 0), "kit hit with grit plays and stops");
+    CHECK(kit_plays_and_stops(0, 1), "layered kit hit plays and stops");
+}
+
+static void test_wav_loader(void) {
+    const char *path = "tests_tmp.wav";
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL, "create temp wav");
+    if (!f) return;
+    int frames = 2205;                                        /* 0.1 s @ 22050 */
+    uint32_t data = (uint32_t)frames * 2, v32; uint16_t v16;
+    fwrite("RIFF", 1, 4, f); v32 = 36 + data; fwrite(&v32, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f);
+    v32 = 16; fwrite(&v32, 4, 1, f); v16 = 1; fwrite(&v16, 2, 1, f); fwrite(&v16, 2, 1, f);
+    v32 = 22050; fwrite(&v32, 4, 1, f); v32 = 44100; fwrite(&v32, 4, 1, f);
+    v16 = 2; fwrite(&v16, 2, 1, f); v16 = 16; fwrite(&v16, 2, 1, f);
+    fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
+    for (int i = 0; i < frames; i++) { int16_t s = (int16_t)((i % 50 < 25) ? 20000 : -20000); fwrite(&s, 2, 1, f); }
+    fclose(f);
+    gbt_song_init(&song);
+    int r = gbt_kit_load_wav(&song, 0, 3, path);
+    remove(path);
+    CHECK(r == 0, "wav loads");
+    int len = song.kits[0].length[3];
+    CHECK(len >= GBT_KIT_RATE / 10 - 2 && len <= GBT_KIT_RATE / 10 + 2, "resampled length %d", len);
+    CHECK(gbt_kit_load_wav(&song, 0, 4, "does-not-exist.wav") == -1, "missing file fails");
+}
+
+static void test_random_z(void) {
+    gbt_song_init(&song);
+    song.instr[0].envelope = 0xF0;
+    gbt_phrase(&song, 0, "C-4 00 W00  --- -- Z03  --- -- Z03  --- -- Z03 "
+                         "--- -- Z03  --- -- Z03  --- -- Z03  --- -- Z03");
+    gbt_chain(&song, 0, "00 00");
+    gbt_song_rows(&song, 0, "00 -- -- --");
+    static int16_t a[2 * RATE], b[2 * RATE];
+    uint32_t h[3];
+    for (int k = 0; k < 3; k++) {
+        gbt_init(&player, &song, RATE);
+        gbt_seed(&player, k == 2 ? 999 : 1);
+        gbt_play(&player, 0);
+        gbt_render(&player, k ? b : a, RATE);
+        h[k] = fnv1a(k ? b : a, sizeof a, 2166136261u);
+    }
+    CHECK(h[0] == h[1], "Z: same seed, same output");
+    CHECK(h[0] != h[2], "Z: different seed, different output");
+}
+
+static void test_live(void) {
+    gbt_song_init(&song);
+    song.instr[0].envelope = 0xF0;
+    gbt_phrase(&song, 0, "C-4 00 ---");
+    gbt_phrase(&song, 1, "E-4 00 ---");
+    gbt_chain(&song, 0, "00 00");
+    gbt_chain(&song, 1, "01 00");
+    gbt_song_rows(&song, 0, "00 -- -- -- 01 -- -- --");
+    gbt_init(&player, &song, RATE);
+    gbt_play(&player, 0);
+    gbt_live(&player, 1);
+    gbt_render(&player, buf, RATE * 2);                       /* > 1 chain */
+    CHECK(player.v[0].song_row == 0, "live: row loops (row %d)", player.v[0].song_row);
+    gbt_live_queue(&player, 0, 1);
+    gbt_render(&player, buf, RATE * 2);
+    CHECK(player.v[0].song_row == 1, "live: queued row starts (row %d)", player.v[0].song_row);
+    gbt_live_queue(&player, 0, GBT_LIVE_STOP);
+    gbt_render(&player, buf, RATE * 2);
+    CHECK(!player.v[0].active, "live: stop at chain end");
+    gbt_live_queue(&player, 0, 0);
+    gbt_render(&player, buf, RATE / 10);
+    CHECK(player.v[0].active && player.v[0].song_row == 0, "live: restart a stopped channel");
+}
+
+/* ---------------- song format ---------------- */
+static void test_song_format(void) {
+    demo_song(&song);
+    song.chains[0].transpose[1] = -1;                         /* FF must survive */
+    song.instr[9].finetune = -128;
+    song.instr[9].kit2 = 1; song.instr[9].kit_grit = 1;
+    FILE *f = tmpfile();
+    CHECK(f && gbt_song_write(&song, f) == 0, "write song");
+    if (!f) return;
+    long n = ftell(f);
+    rewind(f);
+    char *text = malloc((size_t)n + 1);
+    CHECK(text && fread(text, 1, (size_t)n, f) == (size_t)n, "read back");
+    fclose(f);
+    if (!text) return;
+    text[n] = 0;
+    char err[128];
+    int r = gbt_song_parse(&song2, text, err, sizeof err);
+    CHECK(r == 0, "parse own output: %s", err);
+    CHECK(!memcmp(&song, &song2, sizeof song), "song survives save/load unchanged");
+    free(text);
+
+    static const struct { const char *src; int line; } bad[] = {
+        { "tempo 120\n", 1 },                                 /* missing header */
+        { "s8song 1\nphrase 00\n  C-4 00 ---\n  X-4 00 ---\n", 4 },
+        { "s8song 1\ninstr 00 envelope=ZZ\n", 2 },
+        { "s8song 1\n\nsong\n  00 00 01 02 03 04\n", 4 },
+        { "s8song 2\n", 1 },
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = gbt_song_parse(&song2, bad[i].src, err, sizeof err);
+        CHECK(r == bad[i].line, "bad input %zu: error at line %d, got %d (%s)", i, bad[i].line, r, err);
+    }
+    r = gbt_song_parse(&song2, "s8song 1   # comment\n# full line comment\n"
+                               "phrase 00   # C#4 below is a note, not a comment\n  C#4 00 PFF\n", err, sizeof err);
+    CHECK(r == 0 && song2.phrases[0].row[0].note == 61 && song2.phrases[0].row[0].param == 0xFF,
+          "comments vs C#4 / FF params (%s)", err);
+}
+
+/* ---------------- golden render ---------------- */
+static uint32_t render_hash(int model) {
+    demo_song(&song);
+    gbt_init(&player2, &song, RATE);
+    gbt_set_model(&player2, model);
+    gbt_play(&player2, 0);
+    uint32_t h = 2166136261u;
+    while (gbt_loops(&player2) < 1) {
+        gbt_render(&player2, buf, 1024);
+        h = fnv1a(buf, 1024 * 4, h);
+    }
+    return h;
+}
+
+int main(int argc, char **argv) {
+    int write_golden = argc > 1 && !strcmp(argv[1], "--write-golden");
+    if (!write_golden) {
+        test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
+        test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
+        test_random_z(); test_live(); test_song_format();
+    }
+    uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB);
+    const char *golden = "tests/golden.txt";
+    if (write_golden) {
+        FILE *f = fopen(golden, "w");
+        if (!f) { perror(golden); return 1; }
+        fprintf(f, "%08X %08X\n", dmg, cgb);
+        fclose(f);
+        printf("wrote %s: %08X %08X\n", golden, dmg, cgb);
+        return 0;
+    }
+    unsigned gd = 0, gc = 0;
+    FILE *f = fopen(golden, "r");
+    int have = f && fscanf(f, "%X %X", &gd, &gc) == 2;
+    if (f) fclose(f);
+    CHECK(have, "read %s (run `make golden`)", golden);
+    if (have) {
+        CHECK(dmg == gd, "demo render (DMG) %08X, golden %08X", dmg, gd);
+        CHECK(cgb == gc, "demo render (CGB) %08X, golden %08X", cgb, gc);
+    }
+    printf("%d/%d checks passed\n", checks - failures, checks);
+    return failures != 0;
+}
