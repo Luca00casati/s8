@@ -262,9 +262,9 @@ install. Builds use `-ffp-contract=off`, so floating-point results (and
 the rendered-audio checksums) are the same with GCC and Clang.
 
 `./nob romtest` runs blargg's test ROMs on the emulated machine (fetch them
-with `./nob fetch-roms`; they are not part of this repository). All 24 pass:
-`cpu_instrs` 01-11, `instr_timing` and `dmg_sound` 01-12, including the
-DMG wave RAM access quirks (09, 10, 12).
+with `./nob fetch-roms`; they are not part of this repository). All 28 pass:
+`cpu_instrs` 01-11, `instr_timing`, `mem_timing` 01-03, `halt_bug` and
+`dmg_sound` 01-12, including the DMG wave RAM access quirks (09, 10, 12).
 
 `./nob test` runs three suites (the third checks the headers from C++). `tests/accuracy.c` ports the cases of blargg's
 `dmg_sound` test ROMs (registers, length counters, trigger, sweep, overflow,
