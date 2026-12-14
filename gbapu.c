@@ -226,7 +226,9 @@ void gb_apu_write(GbApu *a, uint16_t addr, uint8_t v) {
     case 0xFF26: {
         int on = (v & 0x80) != 0;
         if (a->power && !on) power_off(a);
-        if (!a->power && on) { a->fs_step = 0; a->fs_timer = 8192; }
+        /* power-on resets the step counter but not the divider phase (it runs
+           off the CPU divider; see blargg dmg_sound 07) */
+        if (!a->power && on) a->fs_step = 0;
         a->power = on;
         break;
     }

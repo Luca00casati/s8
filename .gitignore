@@ -3,6 +3,7 @@
 /play
 /editor
 tests/run_tests
+tests/run_accuracy
 *.o
 # rendered audio / scratch files
 *.wav

@@ -137,7 +137,10 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 
 ## Tests
 
-`make test` checks registers, power and length behaviour, zombie mode, CGB
+`make test` runs two suites. `tests/accuracy.c` ports the cases of blargg's
+`dmg_sound` test ROMs (registers, length counters, trigger, sweep, overflow,
+frame-sequencer timing, power) to the APU, plus duty, noise, wave and
+envelope checks. `tests/test.c` checks registers, power and length behaviour, zombie mode, CGB
 PCM registers, pitch accuracy, table volume, kits (plain, grit, layered),
 the WAV loader, the Z command, live mode, the song format (round trip and
 error lines) and a checksum of the rendered demo. After an intentional

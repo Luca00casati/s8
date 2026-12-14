@@ -32,14 +32,19 @@ song.wav: song
 tests/run_tests: tests/test.c $(LIB_SRC) $(LIB_HDR)
 	$(CC) $(CFLAGS) -o $@ tests/test.c $(LIB_SRC)
 
-test: tests/run_tests
+# Hardware accuracy: ports of blargg's dmg_sound test cases (APU only).
+tests/run_accuracy: tests/accuracy.c gbapu.c gbapu.h
+	$(CC) $(CFLAGS) -o $@ tests/accuracy.c gbapu.c
+
+test: tests/run_tests tests/run_accuracy
 	./tests/run_tests
+	./tests/run_accuracy
 
 # Re-record the demo render hashes after an intentional sound change.
 golden: tests/run_tests
 	./tests/run_tests --write-golden
 
 clean:
-	rm -f song play editor song.wav *.o tests/run_tests
+	rm -f song play editor song.wav *.o tests/run_tests tests/run_accuracy
 
 .PHONY: all clean test golden
