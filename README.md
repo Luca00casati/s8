@@ -14,7 +14,8 @@ A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
 - **`play`**: a minimal real-time player with keyboard jamming.
 - **`gbcpu` / `gbsys`**: the Game Boy CPU (SM83, M-cycle accurate) and enough
   of the machine to run sound code: memory, banking, timer, interrupts.
-- **`gbs`**: a player for `.gbs` Game Boy music files.
+- **`gbs`**: a player for Game Boy music: `.gbs` files (run on the emulated
+  CPU), their `.m3u` playlists, and `.vgm` / `.vgz` register logs.
 
 ## Build
 
@@ -94,7 +95,12 @@ thread as small patches through a lock-free queue (`s8audio.c`).
 ./gbs "music/01 Title.m3u"          # play a playlist (see below)
 ./gbs music/                        # play every .m3u in a folder, in order
 ./gbs list.m3u 4 -o t4.wav          # render entry 4 with its length and fade
+./gbs song.vgz                      # a VGM log: once, one more loop, then fade
 ```
+
+VGM files record the writes a game made to the sound chip, so they drive the
+APU directly without the CPU. `.vgz` (gzip) is decompressed by a small
+built-in decoder, so the library still has no dependencies.
 
 Playlists are NEZplug-style `.m3u` files, the kind that come with `.gbs`
 rips (`file.gbs::GBS,$00,Title,0:29,,10`): each entry names a `.gbs`

@@ -1,4 +1,5 @@
-/* gbs.c - play Game Boy music (.gbs files, or NEZplug .m3u playlists).
+/* gbs.c - play Game Boy music: .gbs files (on the emulated CPU), NEZplug
+ * .m3u playlists, and .vgm / .vgz register logs.
  *
  *   ./gbs FILE.gbs [track]                  play live (space pause, n/p next/prev,
  *                                           left/right seek 10 s, l repeat,
@@ -8,6 +9,7 @@
  *                                           A one-track .m3u (as in most rips)
  *                                           plays the whole folder from there.
  *   ./gbs FOLDER                            play all the .m3u files in a folder
+ *   ./gbs FILE.vgm|FILE.vgz                 play a VGM log (once + one loop, faded)
  *   ... -o out.wav [-s N]                   render instead (one track/entry;
  *                                           -s seconds, default: entry length
  *                                           or 120)
@@ -28,6 +30,7 @@
 #include "gbsys.h"
 #include "gbtrack.h"                            /* gbt_write_wav */
 #include "m3u.h"
+#include "vgm.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +42,7 @@
 #include <math.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <strings.h>
 #include <dirent.h>
 
 #define MA_NO_DECODING
@@ -66,6 +70,8 @@ static char loaded_file[1400];                  /* .gbs currently in `sys` */
    `pos`; the UI thread changes them only with the device stopped, and
    otherwise reads the published position and the `finished` flag. */
 static GbSys sys;
+static VgmPlayer vgm;                           /* used instead of `sys` for .vgm/.vgz */
+static int is_vgm;
 static long long pos, play_frames, fade_frames; /* play_frames < 0: forever */
 static atomic_llong pos_pub;
 static atomic_int finished, paused;
@@ -122,6 +128,21 @@ static void to_utf8(const char *in, char *out, size_t size) {
 /* load entry i (reading its .gbs only when it changes); 0 or -1 */
 static int load_entry(int i, int seconds_override) {
     const M3uEntry *e = &entries[i];
+    if (is_vgm) {                                /* one entry: the whole log */
+        vgm_restart(&vgm);
+        pos = 0;
+        atomic_store(&pos_pub, 0);
+        long long once = vgm.total_samples ? (long long)vgm.total_samples * RATE / 44100 : (long long)DEFAULT_SECONDS * RATE;
+        if (seconds_override > 0) { play_frames = (long long)seconds_override * RATE; fade_frames = 0; }
+        else if (vgm.loop && vgm.loop_samples) {
+            play_frames = once + (long long)vgm.loop_samples * RATE / 44100;
+            fade_frames = (long long)DEFAULT_FADE * RATE;
+        } else { play_frames = once; fade_frames = 0; }
+        silent_frames = 0;
+        to_utf8(vgm.title[0] ? vgm.title : "VGM", cur_title, sizeof cur_title);
+        atomic_store(&finished, 0);
+        return 0;
+    }
     char path[1400];
     if (is_playlist && e->file[0] != '/') snprintf(path, sizeof path, "%s%s", base_dir, e->file);
     else snprintf(path, sizeof path, "%s", e->file);
@@ -160,7 +181,8 @@ static int load_entry(int i, int seconds_override) {
 
 /* render the next block of the current entry, with the fade-out */
 static void render(int16_t *out, int frames) {
-    gb_sys_run(&sys, out, frames);
+    if (is_vgm) vgm_render(&vgm, out, frames);
+    else gb_sys_run(&sys, out, frames);
     if (lowcut_hz > 0 || highcut_hz > 0)                /* output tone */
         for (int i = 0; i < 2 * frames; i++) {
             int ch = i & 1;
@@ -336,6 +358,25 @@ int main(int argc, char **argv) {
     tone_init();
 
     size_t fl = strlen(file);
+    if (fl > 4 && (!strcasecmp(file + fl - 4, ".vgm") || !strcasecmp(file + fl - 4, ".vgz"))) {
+        long size;
+        uint8_t *data = read_file(file, &size);
+        if (!data) { perror(file); return 1; }
+        int r = vgm_load(&vgm, data, (size_t)size, RATE);
+        free(data);
+        if (r) { fprintf(stderr, "%s: not a Game Boy VGM file\n", file); return 1; }
+        if (cgb) gb_apu_set_model(&vgm.apu, GB_MODEL_CGB);
+        is_vgm = 1;
+        n_entries = 1;
+        start = 0;
+        tone_init();
+        load_entry(0, seconds);
+        char g[200], a[200];
+        to_utf8(vgm.game, g, sizeof g); to_utf8(vgm.author, a, sizeof a);
+        printf("%s\n%s\n%s\n", g[0] ? g : "(no game tag)", a, vgm.date);
+        printf("VGM %X.%02X%s\n", vgm.version >> 8, vgm.version & 0xFF, vgm.loop ? ", loops" : "");
+        goto play;
+    }
     struct stat stt;
     int is_dir = stat(file, &stt) == 0 && S_ISDIR(stt.st_mode);
     is_playlist = is_dir || (fl > 4 && (!strcmp(file + fl - 4, ".m3u") || !strcmp(file + fl - 4, ".M3U")));
@@ -392,12 +433,15 @@ int main(int argc, char **argv) {
     if (start >= n_entries) start = n_entries - 1;
     if (load_entry(start, seconds)) return 1;
 
+    {
     char t1[100], t2[100], t3[100];
     to_utf8(sys.gbs.title, t1, sizeof t1); to_utf8(sys.gbs.author, t2, sizeof t2);
     to_utf8(sys.gbs.copyright, t3, sizeof t3);
     printf("%s\n%s\n%s\n", t1, t2, t3);
     printf("%d %s, play driven by %s%s\n", n_entries, is_playlist ? "playlist entries" : "tracks",
            (sys.gbs.tac & 4) ? "the timer" : "vblank", (sys.gbs.tac & 0x80) ? ", CGB double speed" : "");
+    }
+play:
 
     if (wav) {                                   /* offline render of one entry */
         if (play_frames < 0) { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = 0; }

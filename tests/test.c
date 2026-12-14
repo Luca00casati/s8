@@ -10,6 +10,9 @@
 #include "../midi.h"
 #include "../gbsys.h"
 #include "../m3u.h"
+#include "../inflate.h"
+#include "../vgm.h"
+#include "inflate_vectors.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -439,6 +442,113 @@ static void test_m3u(void) {
     CHECK(m3u_time_ms("1:xx") == -1 && m3u_time_ms("") == -1 && m3u_time_ms("90") == 90000, "m3u time parsing");
 }
 
+static void gen_text(unsigned char *out, int n, int seed) {    /* same as the vector generator */
+    static const char *const vocab[] = { "pulse ", "wave ", "noise ", "sweep ", "duty ", "envelope ",
+                                         "C-4 ", "A#5 ", "\n", "kit ", "table ", "groove " };
+    unsigned x = (unsigned)seed;
+    int o = 0;
+    while (o < n) {
+        x = (x * 1103515245u + 12345u) & 0x7fffffffu;
+        const char *w = vocab[(x >> 16) % 12];
+        for (int i = 0; w[i] && o < n; i++) out[o++] = (unsigned char)w[i];
+    }
+}
+
+static void test_inflate(void) {
+    static unsigned char want[20000];
+    for (size_t i = 0; i < sizeof INFLATE_CASES / sizeof INFLATE_CASES[0]; i++) {
+        gen_text(want, INFLATE_CASES[i].n, INFLATE_CASES[i].seed);
+        uint8_t *out; size_t n;
+        int r = inflate_raw(INFLATE_CASES[i].raw, INFLATE_CASES[i].raw_len, &out, &n, 0);
+        CHECK(r == 0 && n == (size_t)INFLATE_CASES[i].n && !memcmp(out, want, n), "inflate %s block", INFLATE_CASES[i].name);
+        free(out);
+        r = gz_decompress(INFLATE_CASES[i].gz, INFLATE_CASES[i].gz_len, &out, &n, 0);
+        CHECK(r == 0 && n == (size_t)INFLATE_CASES[i].n && !memcmp(out, want, n), "gunzip %s", INFLATE_CASES[i].name);
+        free(out);
+    }
+    static unsigned char bad[4000];                            /* corrupt / truncated input */
+    memcpy(bad, dynamic_gz, sizeof dynamic_gz);
+    bad[200] ^= 0x55;
+    uint8_t *out; size_t n;
+    int r1 = gz_decompress(bad, sizeof dynamic_gz, &out, &n, 0);
+    if (!r1) free(out);
+    int r2 = gz_decompress(dynamic_gz, 100, &out, &n, 0);
+    CHECK(r1 != 0 && r2 != 0, "corrupt and truncated gzip are rejected");
+    CHECK(gz_decompress(dynamic_gz, sizeof dynamic_gz, &out, &n, 1000) != 0, "output limit enforced");
+}
+
+/* a small VGM: PU1 plays A-4 for 0.5 s then stops; loops back to the note */
+static size_t make_vgm(uint8_t *f, int with_loop) {
+    memset(f, 0, 0x100);
+    memcpy(f, "Vgm ", 4);
+    f[8] = 0x61; f[9] = 0x01;                                  /* version 1.61 */
+    f[0x34] = 0x100 - 0x34;                                    /* data at 0x100 */
+    f[0x80] = 0x00; f[0x81] = 0x00; f[0x82] = 0x40;            /* DMG clock 4194304 */
+    size_t p = 0x100, loop_at;
+    #define W(r, v) (f[p++] = 0xB3, f[p++] = (r), f[p++] = (v))
+    W(0x16, 0x80); W(0x14, 0x77); W(0x15, 0xFF);               /* NR52 on, NR50, NR51 */
+    loop_at = p;
+    W(0x01, 0x80); W(0x02, 0xF0); W(0x03, 0xD6); W(0x04, 0x86); /* PU1 A-4 (freq 0x6D6) */
+    f[p++] = 0x61; f[p++] = 0x22; f[p++] = 0x56;               /* wait 22050 */
+    W(0x02, 0x00);                                             /* DAC off */
+    f[p++] = 0x61; f[p++] = 0x22; f[p++] = 0x56;
+    f[p++] = 0x66;
+    #undef W
+    size_t gd3 = p;                                            /* GD3: title, game, ... */
+    memcpy(f + p, "Gd3 ", 4); f[p + 4] = 0; f[p + 5] = 1; p += 12;
+    static const char *const tags[11] = { "Test tune", "", "s8", "", "Game Boy", "", "me", "", "2026", "", "" };
+    for (int t = 0; t < 11; t++) { for (const char *s = tags[t]; *s; s++) { f[p++] = (uint8_t)*s; f[p++] = 0; } f[p++] = 0; f[p++] = 0; }
+    uint32_t gl = (uint32_t)(p - gd3 - 12);
+    f[gd3 + 8] = (uint8_t)gl; f[gd3 + 9] = (uint8_t)(gl >> 8);
+    uint32_t eof = (uint32_t)(p - 4), g = (uint32_t)(gd3 - 0x14), tot = 44100;
+    for (int i = 0; i < 4; i++) { f[4 + i] = (uint8_t)(eof >> 8 * i); f[0x14 + i] = (uint8_t)(g >> 8 * i); f[0x18 + i] = (uint8_t)(tot >> 8 * i); }
+    if (with_loop) {
+        uint32_t lr = (uint32_t)(loop_at - 0x1C);
+        for (int i = 0; i < 4; i++) { f[0x1C + i] = (uint8_t)(lr >> 8 * i); f[0x20 + i] = (uint8_t)(tot >> 8 * i); }
+    }
+    return p;
+}
+
+static VgmPlayer vgm;
+
+static void test_vgm(void) {
+    static uint8_t file[1024], gz[1200];
+    size_t n = make_vgm(file, 1);
+    CHECK(vgm_load(&vgm, file, n, RATE) == 0, "vgm loads");
+    CHECK(!strcmp(vgm.title, "Test tune") && !strcmp(vgm.game, "s8") && !strcmp(vgm.author, "me"), "vgm GD3 tags (%s / %s)", vgm.title, vgm.game);
+    vgm_render(&vgm, buf, RATE / 2);
+    double f = measure_freq(buf + 2 * 2000, RATE / 2 - 2000);
+    CHECK(f > 439 && f < 441, "vgm plays A-4 (%.1f Hz)", f);
+    vgm_render(&vgm, buf, RATE / 2);
+    long e = 0;
+    for (int i = 4410; i < RATE / 2; i++) e += buf[2 * i] > 0 ? buf[2 * i] : -buf[2 * i];
+    CHECK(e / (RATE / 2) < 50, "vgm: silent after the DAC write");
+    vgm_render(&vgm, buf, RATE);
+    CHECK(vgm.loops >= 1 && !vgm.ended, "vgm loops (%d)", vgm.loops);
+    vgm_free(&vgm);
+
+    /* the same as .vgz: gzip with one stored block */
+    size_t g = 0;
+    static const uint8_t hdr[10] = { 0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF };
+    memcpy(gz, hdr, 10); g = 10;
+    gz[g++] = 1; gz[g++] = (uint8_t)n; gz[g++] = (uint8_t)(n >> 8); gz[g++] = (uint8_t)~n; gz[g++] = (uint8_t)(~n >> 8);
+    memcpy(gz + g, file, n); g += n;
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) { crc ^= file[i]; for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1))); }
+    crc = ~crc;
+    for (int i = 0; i < 4; i++) gz[g++] = (uint8_t)(crc >> 8 * i);
+    gz[g++] = (uint8_t)n; gz[g++] = (uint8_t)(n >> 8); gz[g++] = 0; gz[g++] = 0;
+    CHECK(vgm_load(&vgm, gz, g, RATE) == 0 && !strcmp(vgm.title, "Test tune"), "vgz (gzip) loads");
+    vgm_free(&vgm);
+    n = make_vgm(file, 0);
+    vgm_load(&vgm, file, n, RATE);
+    vgm_render(&vgm, buf, RATE + RATE / 4);
+    CHECK(vgm.ended && vgm.loops == 0, "vgm without a loop ends");
+    vgm_free(&vgm);
+    file[0x80] = file[0x81] = file[0x82] = 0;
+    CHECK(vgm_load(&vgm, file, n, RATE) != 0, "vgm without a Game Boy chip is rejected");
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -518,7 +628,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";
