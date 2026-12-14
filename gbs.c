@@ -323,13 +323,31 @@ int main(int argc, char **argv) {
             else if (start < 0) start = first;
         }
     } else {
-        /* a plain .gbs: one entry per track, each played until you move on */
-        snprintf(entries[0].file, sizeof entries[0].file, "%s", file);
+        /* A .gbs: one entry per track, in the file's own order. If .m3u
+           playlists next to it name its tracks (the usual rip layout), they
+           supply song names and lengths. */
+        static M3uEntry named[MAX_ENTRIES];
+        const char *slash = strrchr(file, '/');
+        const char *base = slash ? slash + 1 : file;
+        if (slash) snprintf(base_dir, sizeof base_dir, "%.*s/", (int)(slash - file), file);
+        int n_named = 0;
+        if (load_album(base_dir[0] ? base_dir : ".", NULL) >= 0)
+            for (int i = 0; i < n_entries; i++)
+                if (!strcmp(entries[i].file, base)) named[n_named++] = entries[i];
+        is_playlist = 1;                                  /* paths are base_dir + file */
+        memset(&entries[0], 0, sizeof entries[0]);
+        snprintf(entries[0].file, sizeof entries[0].file, "%s", base);
         entries[0].time_ms = entries[0].fade_ms = -1;
         n_entries = 1;
         if (load_entry(0, seconds)) return 1;
         n_entries = sys.gbs.tracks < MAX_ENTRIES ? sys.gbs.tracks : MAX_ENTRIES;
-        for (int t = 0; t < n_entries; t++) { entries[t] = entries[0]; entries[t].track = t; }
+        for (int t = 0; t < n_entries; t++) {
+            M3uEntry e = entries[0];
+            e.track = t;
+            for (int i = 0; i < n_named; i++) if (named[i].track == t) { e = named[i]; break; }
+            snprintf(e.file, sizeof e.file, "%s", base);
+            entries[t] = e;
+        }
         if (start < 0) start = sys.gbs.first_track;
     }
     if (start < 0) start = 0;
