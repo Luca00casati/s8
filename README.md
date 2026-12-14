@@ -101,8 +101,11 @@ name. Phonemes: vowels `AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW`, and
 `B CH D DH F G HH JH K L M N NG P R S SH T TH V W Y Z ZH`; `_` is a pause,
 stress digits (`AH0`) are ignored. A glottal pulse (voiced sounds) and noise
 (fricatives, bursts, aspiration) go through three formant resonators that
-glide between phonemes. Measured: every vowel's formants within 5% of their
-targets, fricatives centred where they should be (S 4.9 kHz, SH 3.0 kHz).
+glide between phonemes, then a compressor and soft clipper make the
+words use the full 4 bits (as loud as the built-in drums). Measured: every
+vowel's first two formants within 7% of their targets, fricatives centred
+where they should be (S 4.9 kHz, SH 3.0 kHz). `--say` files are normalised,
+since one channel alone is only a quarter of the Game Boy's mix.
 
 ## Exporting songs (`.vgm`, `.gbs`)
 

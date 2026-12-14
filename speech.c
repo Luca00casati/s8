@@ -231,7 +231,7 @@ int speech_render(const char *text, int pitch_hz, int speed_pct,
             double noise = (double)(rng >> 9) / (double)(1u << 23) - 1.0;
             double x = src * amp_v + noise * amp_n;
             double y = res_run(&r[2], res_run(&r[1], res_run(&r[0], x)));
-            if (s->burst && k < rate / 60) y += res_run(&fr, noise) * s->burst * 3 * (1 - k / (rate / 60.0));
+            if (s->burst && k < rate / 60) y += res_run(&fr, noise) * s->burst * 1.5 * (1 - k / (rate / 60.0));
             if (amp_f > 0.001) y += res_run(&fr, noise) * amp_f * 1.5;
             hp += (y - hp) * 0.02;                     /* remove DC */
             double v = y - hp;
@@ -239,7 +239,34 @@ int speech_render(const char *text, int pitch_hz, int speed_pct,
             buf[o++] = (float)v;
         }
     }
-    double scale = 30000 / peak;                       /* normalise: no clipping */
+    /* Loudness. Speech has a high peak-to-average ratio: normalising to the
+       peak left words using only a few of the 4 bits a kit has. Compress:
+       a level follower (2 ms attack, 40 ms release) evens out syllables, a
+       soft clipper rounds the remaining spikes, then normalise. Gain is
+       capped so pauses stay quiet and quiet consonants don't become hiss. */
+    double env = 0, emax = 1e-9;
+    double att = 1 - s_exp(-1.0 / (0.002 * rate)), rel = 1 - s_exp(-1.0 / (0.040 * rate));
+    float *lev = malloc(sizeof(float) * (size_t)(o ? o : 1));
+    if (!lev) { free(buf); if (err) snprintf(err, (size_t)errlen, "out of memory"); return -1; }
+    for (int i = 0; i < o; i++) {
+        double a = buf[i] < 0 ? -buf[i] : buf[i];
+        env += (a - env) * (a > env ? att : rel);
+        lev[i] = (float)env;
+        if (env > emax) emax = env;
+    }
+    double opk = 1e-9;
+    for (int i = 0; i < o; i++) {
+        double g = 1.0 / (lev[i] + 0.15 * emax);           /* at most ~6.7x for quiet parts */
+        double y = buf[i] * g * 0.9 * emax;                /* syllable peaks around 0.9 */
+        y *= 0.6;          /* drive: louder costs vowel accuracy; at 0.6 every vowel's
+                              F1/F2 stays within 7% of target (measured by LPC) */
+        if (y > 3) y = 3; else if (y < -3) y = -3;
+        y = y * (27 + y * y) / (27 + 9 * y * y);           /* tanh-like, |y| < 1 */
+        buf[i] = (float)y;
+        if (y > opk) opk = y; else if (-y > opk) opk = -y;
+    }
+    free(lev);
+    double scale = 30000 / (opk > peak * 0 ? opk : 1);
     for (int i = 0; i < o; i++) out[i] = (int16_t)(buf[i] * scale);
     free(buf);
     return o;

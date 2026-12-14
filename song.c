@@ -79,6 +79,11 @@ int main(int argc, char **argv) {
         int16_t *pcm = malloc((size_t)frames * 4);
         if (!pcm) return 1;
         gbt_render(&p, pcm, frames);
+        /* one channel alone is at most a quarter of the Game Boy's mix:
+           normalise this audition file to just under full scale */
+        int peak = 1;
+        for (int i = 0; i < 2 * frames; i++) { int a = pcm[i] < 0 ? -pcm[i] : pcm[i]; if (a > peak) peak = a; }
+        for (int i = 0; i < 2 * frames; i++) pcm[i] = (int16_t)((long)pcm[i] * 29000 / peak);
         int r = gbt_write_wav(out, pcm, frames, RATE);
         free(pcm);
         if (r) { perror(out); return 1; }

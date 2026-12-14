@@ -642,6 +642,24 @@ static void test_speech(void) {
     }
     CHECK(level[1] > 20 * (level[0] + 10) && player.v[GBT_WAV].playing,
           "the word plays on the wave channel (level %ld vs silence %ld)", level[1], level[0]);
+    /* loudness: a spoken phrase must be at least as loud as the built-in drums
+       (4-bit rms; before compression it was 0.61 against the kick's 2.09) */
+    gbt_kit_builtin(&song, 1);
+    gbt_kit_speak(&song, 1, 9, "HH AH L OW _ W ER L D", 110, err, sizeof err);
+    double rms[2];
+    int slots[2] = { 9, GBT_KIT_SNARE };
+    for (int k = 0; k < 2; k++) {
+        const GbtKit *K = &song.kits[1];
+        double sum = 0;
+        for (int i = 0; i < K->length[slots[k]]; i++) {
+            int at = K->start[slots[k]] + i, v = (K->data[at >> 1] >> ((at & 1) ? 0 : 4)) & 15;
+            sum += (v - 7.5) * (v - 7.5);
+        }
+        double m = sum / K->length[slots[k]], r = m;
+        for (int it = 0; it < 30; it++) r = 0.5 * (r + m / r);            /* sqrt, no libm */
+        rms[k] = r;
+    }
+    CHECK(rms[0] >= rms[1], "speech is at least as loud as the snare (4-bit rms %.2f vs %.2f)", rms[0], rms[1]);
 }
 
 /* ---------------- song format ---------------- */
