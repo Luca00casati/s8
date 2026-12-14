@@ -1,7 +1,8 @@
 /* gbs.c - play Game Boy music (.gbs files, or NEZplug .m3u playlists).
  *
- *   ./gbs FILE.gbs [track]                  play live (space: pause, n/p: next/prev,
- *                                           q: quit)
+ *   ./gbs FILE.gbs [track]                  play live (space pause, n/p next/prev,
+ *                                           left/right seek 10 s, l repeat,
+ *                                           s shuffle, q quit)
  *   ./gbs LIST.m3u [entry]                  play a playlist: each entry for its
  *                                           length, faded out, then the next.
  *                                           A one-track .m3u (as in most rips)
@@ -14,6 +15,9 @@
  *   --cgb-filter                            CGB rips: use the CGB output filter
  *                                           (Pan Docs; much less bass) instead of
  *                                           the DMG one that players use
+ *   --tone raw|player|speaker               output tone preset (default player:
+ *                                           like common GBS players; speaker: a
+ *                                           rough take on the built-in speaker)
  *   --lowcut HZ / --highcut HZ              output tone: bass cut (default 90)
  *                                           and treble roll-off (default 13000),
  *                                           matching common GBS players; 0 = off
@@ -33,6 +37,7 @@
 #include <unistd.h>
 #include <sys/select.h>
 #include <math.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <dirent.h>
 
@@ -203,6 +208,22 @@ static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames
     render((int16_t *)out, (int)frames);
 }
 
+/* Jump to `target` frames into the current entry (with the device stopped):
+   going back restarts the entry, then everything up to the target is
+   rendered silently (the emulator has no other way to get there). */
+static void seek_to(int i, long long target, int seconds) {
+    if (target < 0) target = 0;
+    if (play_frames >= 0 && target > play_frames + fade_frames) target = play_frames + fade_frames;
+    if (target < pos) load_entry(i, seconds);
+    static int16_t scratch[2 * 4096];
+    while (pos < target && !atomic_load(&finished)) {
+        long long n = target - pos;
+        render(scratch, (int)(n < 4096 ? n : 4096));
+    }
+}
+
+static int repeat_one, shuffle;
+
 /* ---------------- terminal ---------------- */
 static struct termios saved_tio;
 static int raw_on;
@@ -219,7 +240,15 @@ static int read_key(int ms) {
     FD_SET(STDIN_FILENO, &fds);
     if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) <= 0) return -1;
     unsigned char c;
-    return read(STDIN_FILENO, &c, 1) == 1 ? c : -1;
+    if (read(STDIN_FILENO, &c, 1) != 1) return -1;
+    if (c != 27) return c;
+    unsigned char seq[2];                       /* arrows: ESC [ C / ESC [ D */
+    FD_ZERO(&fds); FD_SET(STDIN_FILENO, &fds);
+    struct timeval tw = { 0, 40000 };
+    if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tw) <= 0 || read(STDIN_FILENO, seq, 2) != 2) return 27;
+    if (seq[0] == '[' && seq[1] == 'C') return 'R';
+    if (seq[0] == '[' && seq[1] == 'D') return 'L';
+    return -1;
 }
 
 static void fmt_time(long long frames, char buf[32]) {
@@ -233,7 +262,8 @@ static void show(int i, int live) {
     if (play_frames >= 0) fmt_time(play_frames, len);
     fmt_time(atomic_load(&pos_pub), at);
     printf("%s%d/%d  %s  %s%s%s", clr(stdout), i + 1, n_entries, cur_title, at, len[0] ? " / " : "", len);
-    if (live) printf("%s   space pause  n next  p prev  q quit", atomic_load(&paused) ? "  [paused]" : "");
+    if (live) printf("%s%s%s   space pause  n/p next/prev  <- -> seek  l repeat  s shuffle  q quit",
+                     atomic_load(&paused) ? "  [paused]" : "", repeat_one ? "  [repeat]" : "", shuffle ? "  [shuffle]" : "");
     else printf("\n");
     fflush(stdout);
 }
@@ -276,7 +306,8 @@ static int load_album(const char *dir, const char *first) {
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: gbs FILE.gbs|LIST.m3u|FOLDER [track|entry] [-o out.wav [-s seconds]] [--cgb] [--cgb-filter] [--lowcut HZ] [--highcut HZ]\n");
+    fprintf(stderr, "usage: gbs FILE.gbs|LIST.m3u|FOLDER [track|entry] [-o out.wav [-s seconds]] [--cgb] [--cgb-filter]\n"
+                    "           [--tone raw|player|speaker] [--lowcut HZ] [--highcut HZ]\n");
     return 2;
 }
 
@@ -288,6 +319,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) seconds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
         else if (!strcmp(argv[i], "--cgb-filter")) cgb_filter = 1;
+        else if (!strcmp(argv[i], "--tone") && i + 1 < argc) {
+            const char *t = argv[++i];
+            if (!strcmp(t, "raw")) lowcut_hz = highcut_hz = 0;
+            else if (!strcmp(t, "player")) { lowcut_hz = 90; highcut_hz = 13000; }
+            else if (!strcmp(t, "speaker")) { lowcut_hz = 400; highcut_hz = 3500; }
+            else return usage();
+        }
         else if (!strcmp(argv[i], "--lowcut") && i + 1 < argc) lowcut_hz = atof(argv[++i]);
         else if (!strcmp(argv[i], "--highcut") && i + 1 < argc) highcut_hz = atof(argv[++i]);
         else if (argv[i][0] != '-' && !file) file = argv[i];
@@ -399,14 +437,29 @@ int main(int argc, char **argv) {
         signal(SIGTERM, on_signal);
     }
     int cur = start, quit = 0;
+    srand((unsigned)time(NULL));
     if (!live) show(cur, 0);
     while (!quit) {
         int c = live ? read_key(200) : (usleep(100000), -1);
         int next = cur, ended = atomic_load(&finished);
         if (c == 'q') quit = 1;
         else if (c == ' ') atomic_store(&paused, !atomic_load(&paused));
-        else if (c == 'n' || ended) next = cur + 1;
+        else if (c == 'l') repeat_one = !repeat_one;
+        else if (c == 's') shuffle = !shuffle;
+        else if (c == 'R' || c == 'L') {               /* seek 10 s */
+            ma_device_stop(&dev);
+            seek_to(cur, pos + (c == 'R' ? 10 : -10) * (long long)RATE, seconds);
+            ma_device_start(&dev);
+        }
+        else if (ended && repeat_one) next = -2;      /* restart the same entry */
+        else if (c == 'n' || ended) next = shuffle && n_entries > 1 ? (cur + 1 + rand() % (n_entries - 1)) % n_entries : cur + 1;
         else if (c == 'p') next = cur - 1;
+        if (next == -2) {
+            ma_device_stop(&dev);
+            load_entry(cur, seconds);
+            ma_device_start(&dev);
+            next = cur;
+        }
         if (next >= n_entries) { if (ended) quit = 1; next = n_entries - 1; }
         if (next < 0) next = 0;
         if (!quit && next != cur) {

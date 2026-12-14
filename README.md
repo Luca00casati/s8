@@ -86,7 +86,8 @@ thread as small patches through a lock-free queue (`s8audio.c`).
 ## Game Boy music files (`./gbs`)
 
 ```sh
-./gbs music.gbs            # play live: space pause, n / p next / previous, q quit
+./gbs music.gbs            # play live: space pause, n / p next / previous,
+                           # <- -> seek 10 s, l repeat, s shuffle, q quit
                            # (song names come from .m3u files next to it, if any)
 ./gbs music.gbs 3          # start at track 3
 ./gbs music.gbs 3 -o t3.wav -s 90   # render 90 s of track 3 to a .wav
@@ -110,7 +111,9 @@ Checked against a reference recording of Pokemon Blue and, with libgme as a
 reference, across nine tracks of Pokemon Blue, Bubble Bobble and Aladdin
 (GBC): timing and note envelopes are identical, pitch is within about a
 cent, and every frequency band from 100 Hz to 15 kHz is within 1 dB.
-`--lowcut 0 --highcut 0` gives the raw chip output; `--cgb-filter` uses
+`--tone raw` gives the raw chip output, `--tone speaker` a rough take on the
+built-in speaker, and `--lowcut` / `--highcut` set the filters directly;
+`--cgb-filter` uses
 Pan Docs' CGB output filter on Color rips (much less bass).
 
 `.gbs` files hold a game's sound driver and music data; they run on the
