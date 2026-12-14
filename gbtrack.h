@@ -1,0 +1,194 @@
+/* gbtrack.h - LSDJ-style tracker / sound driver on top of gbapu.
+ *
+ * Pure C99, no libm. The data model mirrors how Game Boy trackers work:
+ *
+ *   SONG     256 rows x 4 channels, each cell = a chain number
+ *   CHAIN    16 rows: phrase number + transpose
+ *   PHRASE   16 rows: note, instrument, command
+ *   INSTR    sound settings (envelope, duty, wave, pan, table, ...)
+ *   TABLE    16 rows run once per tick: volume, transpose, 2 commands
+ *   GROOVE   ticks per phrase row, cycling (default 6 = 1/16 notes)
+ *   WAVE     256 x 32-sample 4-bit wavetables; wave instruments can
+ *            step through several frames over time (a "synth")
+ *   KIT      4-bit drum samples streamed through the wave channel at
+ *            ~11.46 kHz. A kit instrument (instr.kit = kit number) plays
+ *            on WAV; the note picks the sample: C-3 = slot 0, C#3 = 1 ...
+ *            Kit notes ignore chain transpose; table transpose, finetune,
+ *            P/V/L change the playback rate.
+ *
+ * Timing: one beat = 24 ticks, so tick rate = tempo * 24 / 60 Hz.
+ * When a channel reaches an empty song row it loops back to the top of
+ * its block (the first row after the previous empty row).
+ *
+ * Commands (phrase or table):
+ *   A xx  run table xx            K xx  kill note after xx ticks
+ *   C xy  chord/arpeggio 0,x,y    L xx  slide to note over xx ticks
+ *   D xx  delay row by xx ticks   M xy  master volume (NR50 L=x R=y, 0-7)
+ *   E xx  envelope (pulse/noise   O xx  pan: 1=L 2=R 3=LR 0=off
+ *         NRx2) / volume 0-3 wave P xx  pitch bend, signed, 1/64 semi/tick
+ *   F xx  finetune, signed 1/256  R xy  retrigger every y ticks, vol -x
+ *   G xx  groove                  S xx  PU1 sweep (NR10) / noise shape
+ *   H xx  hop: phrase -> next     T xx  tempo (BPM)
+ *         phrase at row xx;       V xy  vibrato speed x depth y
+ *         table -> row xx         W xx  pulse duty 0-3 / wave index
+ */
+#ifndef GBTRACK_H
+#define GBTRACK_H
+#include <stdint.h>
+#include "gbapu.h"
+
+enum { GBT_PU1, GBT_PU2, GBT_WAV, GBT_NOI, GBT_CHANNELS };
+
+#define GBT_NONE        0xFF   /* empty chain/phrase/instr/table/volume slot */
+#define GBT_SONG_ROWS   256
+#define GBT_NUM_CHAINS  128
+#define GBT_NUM_PHRASES 255
+#define GBT_NUM_INSTR   64
+#define GBT_NUM_TABLES  32
+#define GBT_NUM_GROOVES 32
+#define GBT_NUM_WAVES   256
+#define GBT_ROWS        16
+#define GBT_NUM_KITS    4
+#define GBT_KIT_SLOTS   15
+#define GBT_KIT_SAMPLES 32768   /* 4-bit samples per kit (~2.9 s)          */
+#define GBT_KIT_RATE    11460   /* Hz: wave channel at frequency reg 1865  */
+#define GBT_KIT_NOTE(slot) (48 + (slot))   /* C-3 = slot 0                 */
+
+/* Notes are MIDI numbers (C-4 = 60); 0 = no note. */
+#define GBT_NOTE_NONE 0
+
+enum { GBT_PAN_OFF, GBT_PAN_L, GBT_PAN_R, GBT_PAN_LR };
+enum { GBT_VIB_HF, GBT_VIB_SAW, GBT_VIB_SINE, GBT_VIB_SQUARE };
+enum { GBT_LOOP_ONCE, GBT_LOOP_FORWARD, GBT_LOOP_PINGPONG };
+enum { GBT_WAVE_SINE, GBT_WAVE_TRIANGLE, GBT_WAVE_SAW, GBT_WAVE_SQUARE };
+/* slots filled by gbt_kit_builtin() */
+enum { GBT_KIT_KICK, GBT_KIT_SNARE, GBT_KIT_CLHAT, GBT_KIT_OPHAT,
+       GBT_KIT_CLAP, GBT_KIT_TOMLO, GBT_KIT_TOMHI, GBT_KIT_RIM, GBT_KIT_BUILTIN_COUNT };
+
+typedef struct { uint8_t note, instr; char cmd; uint8_t param; } GbtStep;
+typedef struct { GbtStep row[GBT_ROWS]; } GbtPhrase;
+typedef struct { uint8_t phrase[GBT_ROWS]; int8_t transpose[GBT_ROWS]; } GbtChain;
+typedef struct {
+    uint8_t vol[GBT_ROWS];          /* 0-15, or GBT_NONE to leave unchanged  */
+    int8_t  transpose[GBT_ROWS];    /* semitones, relative to the note       */
+    char    cmd[2][GBT_ROWS];
+    uint8_t param[2][GBT_ROWS];
+} GbtTable;
+typedef struct { uint8_t ticks[GBT_ROWS]; } GbtGroove;   /* 0 ends the cycle */
+typedef struct {
+    uint16_t start[GBT_KIT_SLOTS], length[GBT_KIT_SLOTS];   /* in samples   */
+    uint16_t used;                                        /* samples used */
+    uint8_t  data[GBT_KIT_SAMPLES / 2];                   /* packed 4-bit */
+} GbtKit;
+
+typedef struct {
+    uint8_t envelope;    /* pulse/noise: NRx2 = vol<<4 | up<<3 | period      */
+    uint8_t volume;      /* wave: 0=mute 1=100% 2=50% 3=25%                  */
+    uint8_t duty;        /* pulse: 0-3 = 12.5/25/50/75 %                     */
+    uint8_t length;      /* 0 = unlimited, else 1/256 s (max 64; wave 255)   */
+    uint8_t sweep;       /* PU1: NR10 value                                  */
+    uint8_t pan;         /* GBT_PAN_*                                        */
+    int8_t  finetune;    /* 1/256 semitone                                   */
+    uint8_t vib_shape;   /* GBT_VIB_*                                        */
+    uint8_t table;       /* table started on every note, or GBT_NONE         */
+    uint8_t table_step;  /* 0: table advances every tick, 1: every row       */
+    uint8_t wave;        /* wave: first wave index                           */
+    uint8_t wave_frames; /* wave: frames to step through (0/1 = static)      */
+    uint8_t wave_speed;  /* wave: ticks per frame                            */
+    uint8_t wave_loop;   /* wave: GBT_LOOP_*                                 */
+    uint8_t noise_7bit;  /* noise: 1 = metallic 7-bit LFSR                   */
+    uint8_t kit;         /* wave: kit number, or GBT_NONE for a wave instr   */
+    uint8_t kit_loop;    /* kit: 1 = loop the sample                         */
+} GbtInstrument;
+
+typedef struct {
+    uint8_t       song[GBT_SONG_ROWS][GBT_CHANNELS];
+    GbtChain      chains[GBT_NUM_CHAINS];
+    GbtPhrase     phrases[GBT_NUM_PHRASES];
+    GbtInstrument instr[GBT_NUM_INSTR];
+    GbtTable      tables[GBT_NUM_TABLES];
+    GbtGroove     grooves[GBT_NUM_GROOVES];
+    uint8_t       waves[GBT_NUM_WAVES][16];   /* packed 4-bit, high nibble first */
+    GbtKit        kits[GBT_NUM_KITS];
+    int           tempo;                      /* BPM */
+} GbtSong;
+
+/* ---------------- song building ---------------- */
+void gbt_song_init(GbtSong *s);   /* everything empty; defaults; tempo 128 */
+
+/* Phrase text: 1-16 rows of "NOTE INSTR CMD", whitespace/newline separated.
+ *   NOTE  "C-4" "C#4" or "---"     INSTR "00".."3F" or "--"
+ *   CMD   "V42" "K00" ... or "---"
+ * Returns 0, or the 1-based row of the first parse error. */
+int  gbt_phrase(GbtSong *s, int phrase, const char *text);
+/* Chain text: rows of "PHRASE TRANSPOSE", e.g. "00 00  01 00  00 05" (hex,
+ * transpose is signed: "F4" = -12). */
+int  gbt_chain(GbtSong *s, int chain, const char *text);
+/* Song text: rows of four chain numbers ("--" = empty), e.g. "00 01 02 03". */
+int  gbt_song_rows(GbtSong *s, int first_row, const char *text);
+/* Table row helper. vol = GBT_NONE to leave volume alone; cmd 0 = none. */
+void gbt_table_row(GbtSong *s, int table, int row, int vol, int transpose,
+                   char cmd1, int param1, char cmd2, int param2);
+/* Groove: n entries of ticks per row. */
+void gbt_groove(GbtSong *s, int groove, const uint8_t *ticks, int n);
+
+/* Waves */
+void gbt_wave_set(GbtSong *s, int wave, const uint8_t samples[32]);
+void gbt_wave_shape(uint8_t out[32], int shape, int param); /* param: square width 1-31 */
+/* LSDJ-style synth: fills `frames` waves starting at `first`, morphing from
+ * wave a to wave b (both 32-sample arrays). */
+void gbt_wave_morph(GbtSong *s, int first, int frames,
+                    const uint8_t a[32], const uint8_t b[32]);
+
+/* Kits */
+void gbt_kit_clear(GbtSong *s, int kit);
+/* Store mono 16-bit PCM in a kit slot: resampled to GBT_KIT_RATE, peak-
+ * normalised and quantised to 4 bits. Returns 0, or -1 if the kit is full
+ * or arguments are bad. Re-filling a slot does not reclaim its old space. */
+int  gbt_kit_sample(GbtSong *s, int kit, int slot, const int16_t *pcm, int len, int rate);
+/* Same, from a PCM .wav file (8/16-bit, mono or stereo). */
+int  gbt_kit_load_wav(GbtSong *s, int kit, int slot, const char *path);
+/* Fill slots 0-7 with synthesised drums (GBT_KIT_KICK ...). */
+void gbt_kit_builtin(GbtSong *s, int kit);
+
+/* ---------------- playback ---------------- */
+typedef struct {
+    int active, song_row, chain_row, phrase_row, hop, loops;
+    int ticks_left, groove, groove_pos;
+    int instr, note, transpose, playing, muted, trig;
+    /* sound parameters (from instrument, overridable by commands) */
+    int env, wave_vol, duty, sweep, pan, finetune, width7, length;
+    int wave, wave_frame, wave_tick, wave_dir;
+    /* effects */
+    int chord[3], chord_len, chord_pos;
+    int slide, slide_step, bend, bend_speed;
+    int vib_speed, vib_depth, vib_phase, vib_shape;
+    int kill, retrig_every, retrig_count, retrig_vol;
+    int table, table_row, table_tr, table_step, table_go;
+    GbtStep delayed; int delay;
+    int kit, kit_on, kit_pos, kit_start, kit_end, kit_loop, kit_last, kit_ramp, kit_done;
+    int last_reg;                       /* last frequency/NR43 written */
+} GbtVoice;
+
+typedef struct {
+    GbApu apu;
+    const GbtSong *song;
+    GbtVoice v[GBT_CHANNELS];
+    int playing, tempo, nr51;
+    int tick_samples_left;
+    uint32_t tick_acc;
+    uint8_t noise_map[128];             /* MIDI note -> NR43 shift/divisor */
+} GbtPlayer;
+
+void gbt_init(GbtPlayer *p, const GbtSong *song, int sample_rate);
+void gbt_play(GbtPlayer *p, int song_row);
+void gbt_stop(GbtPlayer *p);                       /* soft-kills all notes */
+void gbt_mute(GbtPlayer *p, int channel, int muted);
+/* Play a note right now (jamming / sound effects). Works while stopped. */
+void gbt_note(GbtPlayer *p, int channel, int note, int instr);
+/* Render interleaved stereo int16. */
+void gbt_render(GbtPlayer *p, int16_t *out, int frames);
+/* How many times every active channel has looped its song block. */
+int  gbt_loops(const GbtPlayer *p);
+
+#endif

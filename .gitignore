@@ -1,0 +1,7 @@
+# build outputs
+song
+play
+test
+*.o
+# rendered audio / scratch files
+*.wav
