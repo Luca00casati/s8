@@ -213,6 +213,7 @@ typedef struct {
     const GbtSong *song;
     GbtVoice v[GBT_CHANNELS];
     int playing, tempo, nr51, live;
+    int clock_sync, clock_pending;      /* external (MIDI) clock */
     uint32_t rng;
     int tick_samples_left;
     uint32_t tick_acc;
@@ -242,6 +243,13 @@ void gbt_mute(GbtPlayer *p, int channel, int muted);
 /* Play a note right now (jamming / sound effects). Works while stopped.
  * The note sounds immediately, not at the next tick. */
 void gbt_note(GbtPlayer *p, int channel, int note, int instr);
+/* Release the note on a channel (soft, no click). */
+void gbt_note_off(GbtPlayer *p, int channel);
+/* External clock (MIDI clock is 24 pulses per beat, the same as the
+ * tracker's ticks): when on, the player only advances on gbt_clock(),
+ * one tick per call, applied at the start of the next gbt_render(). */
+void gbt_clock_sync(GbtPlayer *p, int on);
+void gbt_clock(GbtPlayer *p);
 /* Render interleaved stereo int16. */
 void gbt_render(GbtPlayer *p, int16_t *out, int frames);
 /* How many times every active channel has looped its song block. */

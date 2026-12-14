@@ -1,8 +1,8 @@
 CC     ?= cc
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 
-LIB_SRC = gbapu.c gbtrack.c gbtsong.c demo.c
-LIB_HDR = gbapu.h gbtrack.h demo.h
+LIB_SRC = gbapu.c gbtrack.c gbtsong.c midi.c demo.c
+LIB_HDR = gbapu.h gbtrack.h midi.h demo.h
 
 all: song play editor
 

@@ -1032,11 +1032,24 @@ int gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate) {
     return ok ? 0 : -1;
 }
 
+static void tick_all(GbtPlayer *p) {
+    live_starts(p);
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) tick_channel(p, ch);
+}
+
+void gbt_clock_sync(GbtPlayer *p, int on) { p->clock_sync = on != 0; p->clock_pending = 0; }
+void gbt_clock(GbtPlayer *p) { if (p->clock_sync && p->clock_pending < 96) p->clock_pending++; }
+void gbt_note_off(GbtPlayer *p, int ch) { if (ch >= 0 && ch < GBT_CHANNELS && p->v[ch].playing) kill_note(p, ch); }
+
 void gbt_render(GbtPlayer *p, int16_t *out, int frames) {
+    if (p->clock_sync) {                     /* external clock: one tick per pulse */
+        while (p->clock_pending > 0) { p->clock_pending--; tick_all(p); }
+        gb_apu_render(&p->apu, out, frames);
+        return;
+    }
     while (frames > 0) {
         if (p->tick_samples_left <= 0) {
-            live_starts(p);
-            for (int ch = 0; ch < GBT_CHANNELS; ch++) tick_channel(p, ch);
+            tick_all(p);
             /* samples per tick = rate * 60 / (tempo * 24), remainder carried */
             uint32_t div = (uint32_t)p->tempo * 2;
             p->tick_acc += (uint32_t)p->apu.sample_rate * 5;

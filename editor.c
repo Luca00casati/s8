@@ -1332,7 +1332,11 @@ static void draw_panel(int x, int top) {
     const char *state = !st.playing ? "STOP" : st.live ? "LIVE" : solo ? "LOOP" : "PLAY";
     if (ed.follow) put(x + 22, top, A_MSG, "FOLLOW");
     putf(x, top, st.playing ? A_PLAY : A_HEAD, "%s", state);
-    putf(x + 5, top, A_NORM, "%3d BPM  %s", st.playing ? st.tempo : song.tempo, MODEL_NAMES[ed.model]);
+    if (st.clock_sync) putf(x + 5, top, A_NORM, "EXT CLK  %s", MODEL_NAMES[ed.model]);
+    else putf(x + 5, top, A_NORM, "%3d BPM  %s", st.playing ? st.tempo : song.tempo, MODEL_NAMES[ed.model]);
+    static int last_midi, midi_glow;
+    if (st.midi_events != last_midi) { last_midi = st.midi_events; midi_glow = 10; }
+    if (midi_glow > 0) { midi_glow--; put(x + 17, top, A_PLAY, "MIDI"); }
     for (int ch = 0; ch < GBT_CHANNELS; ch++) {
         int y = top + 2 + ch;
         int sel = ch == ed.channel;
@@ -1490,11 +1494,14 @@ static void follow_playback(void) {
  * ==================================================================== */
 int main(int argc, char **argv) {
     const char *file = NULL;
-    int cgb = 0;
+    const char *midi = NULL;
+    int cgb = 0, sync = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cgb")) cgb = 1;
+        else if (!strcmp(argv[i], "--midi") && i + 1 < argc) midi = argv[++i];
+        else if (!strcmp(argv[i], "--midi-sync")) sync = 1;
         else if (argv[i][0] != '-' && !file) file = argv[i];
-        else { fprintf(stderr, "usage: editor [song.s8] [--cgb]\n"); return 2; }
+        else { fprintf(stderr, "usage: editor [song.s8] [--cgb] [--midi DEVICE [--midi-sync]]\n"); return 2; }
     }
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) { fprintf(stderr, "editor needs a terminal\n"); return 1; }
 
@@ -1522,6 +1529,11 @@ int main(int argc, char **argv) {
     const char *dev = NULL;
     if (s8a_start(&song, RATE, &dev)) { fprintf(stderr, "could not open an audio device\n"); return 1; }
     if (cgb) s8a_model(GB_MODEL_CGB);
+    if (midi) {
+        if (s8a_midi_open(midi)) { s8a_close(); fprintf(stderr, "cannot open MIDI input %s\n", midi); return 1; }
+        if (sync) s8a_clock_sync(1);
+        message(0, "MIDI in: %s%s. Press ? for keys.", midi, sync ? " (clock sync)" : "");
+    }
 
     term_setup();
     while (!ed.quit) {

@@ -72,6 +72,26 @@ drums (`b`).
 The UI and audio threads never share a lock: edits travel to the audio
 thread as small patches through a lock-free queue (`s8audio.c`).
 
+## MIDI
+
+`editor` and `play` take MIDI input from a raw MIDI device, with no extra
+libraries:
+
+```sh
+./editor song.s8 --midi /dev/snd/midiC1D0            # play notes from a keyboard
+./editor song.s8 --midi /dev/snd/midiC1D0 --midi-sync # also follow MIDI clock
+```
+
+- MIDI channels 1-4 play PU1, PU2, WAV and NOI (one note at a time, like the
+  hardware); program change picks the instrument (0-63).
+- With `--midi-sync`, the song follows MIDI clock: 24 pulses per beat are
+  exactly the tracker's 24 ticks per beat, so grooves and tables stay in
+  time. Start plays from the top, Stop stops. The panel shows `EXT CLK`.
+- Clock pulses are applied at the start of each audio buffer (about 10 ms),
+  which is the timing resolution of the sync.
+- Any file that delivers MIDI bytes works, including a named pipe
+  (`mkfifo`), which is handy for scripting.
+
 ## Use
 
 ```sh

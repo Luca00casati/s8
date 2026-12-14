@@ -3,7 +3,7 @@
  * (For editing songs, use the tracker: ./editor)
  *
  * Build: make play
- * Run:   ./play [song.s8] [--cgb] [--seconds N]
+ * Run:   ./play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]]
  *        (no file = built-in demo; --seconds = no UI, just play N seconds)
  *
  * Keys:  space play/stop    1-4 mute PU1/PU2/WAV/NOI    q quit
@@ -92,13 +92,15 @@ static void queue_scene(int row) {
 }
 
 int main(int argc, char **argv) {
-    int seconds = 0, cgb = 0;
-    const char *file = NULL;
+    int seconds = 0, cgb = 0, sync = 0;
+    const char *file = NULL, *midi = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
+        else if (!strcmp(argv[i], "--midi") && i + 1 < argc) midi = argv[++i];
+        else if (!strcmp(argv[i], "--midi-sync")) sync = 1;
         else if (argv[i][0] != '-' && !file) file = argv[i];
-        else { fprintf(stderr, "usage: play [song.s8] [--cgb] [--seconds N]\n"); return 2; }
+        else { fprintf(stderr, "usage: play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]]\n"); return 2; }
     }
 
     if (file) {
@@ -114,7 +116,12 @@ int main(int argc, char **argv) {
     const char *dev = NULL;
     if (s8a_start(&song, RATE, &dev)) { fprintf(stderr, "could not open an audio device\n"); return 1; }
     if (cgb) s8a_model(GB_MODEL_CGB);
-    s8a_play(0);
+    if (midi) {
+        if (s8a_midi_open(midi)) { s8a_close(); fprintf(stderr, "cannot open MIDI input %s\n", midi); return 1; }
+        if (sync) s8a_clock_sync(1);
+        printf("MIDI in: %s%s\n", midi, sync ? " (clock sync: waiting for Start)" : "");
+    }
+    if (!sync) s8a_play(0);
     printf("playing on: %s\n", dev);
 
     if (seconds > 0 || !isatty(STDIN_FILENO)) {  /* headless */

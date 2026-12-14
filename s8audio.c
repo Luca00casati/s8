@@ -1,9 +1,14 @@
 /* s8audio.c - lock-free UI -> audio bridge on top of miniaudio. C11. */
 #define _DEFAULT_SOURCE
 #include "s8audio.h"
+#include "midi.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #define MA_NO_DECODING
 #define MA_NO_ENCODING
@@ -14,7 +19,7 @@
 #include "third_party/miniaudio.h"
 
 enum { MSG_PATCH, MSG_PLAY, MSG_STOP, MSG_NOTE, MSG_MUTE, MSG_LIVE, MSG_QUEUE, MSG_MODEL, MSG_TEMPO,
-       MSG_PLAY_CHAIN, MSG_PLAY_PHRASE };
+       MSG_PLAY_CHAIN, MSG_PLAY_PHRASE, MSG_MIDI, MSG_SYNC };
 
 #define PATCH_BYTES 56
 #define QUEUE_SIZE  8192                      /* power of two */
@@ -27,16 +32,18 @@ typedef struct {
     uint8_t  data[PATCH_BYTES];
 } Msg;
 
-/* ---- SPSC queue ---- */
-static Msg queue[QUEUE_SIZE];
-static atomic_uint q_head, q_tail;            /* head: consumer, tail: producer */
+/* ---- SPSC queues: one per producer thread (UI, MIDI), consumer = audio ---- */
+#define MIDI_QUEUE_SIZE 1024
+typedef struct { Msg *buf; unsigned size; atomic_uint head, tail; } Queue;
+static Msg ui_buf[QUEUE_SIZE], midi_buf[MIDI_QUEUE_SIZE];
+static Queue ui_q = { .buf = ui_buf, .size = QUEUE_SIZE }, midi_q = { .buf = midi_buf, .size = MIDI_QUEUE_SIZE };
 
-static int q_push(const Msg *m) {
-    unsigned t = atomic_load_explicit(&q_tail, memory_order_relaxed);
-    unsigned h = atomic_load_explicit(&q_head, memory_order_acquire);
-    if (t - h >= QUEUE_SIZE) return 0;
-    queue[t & (QUEUE_SIZE - 1)] = *m;
-    atomic_store_explicit(&q_tail, t + 1, memory_order_release);
+static int q_push(Queue *q, const Msg *m) {
+    unsigned t = atomic_load_explicit(&q->tail, memory_order_relaxed);
+    unsigned h = atomic_load_explicit(&q->head, memory_order_acquire);
+    if (t - h >= q->size) return 0;
+    q->buf[t & (q->size - 1)] = *m;
+    atomic_store_explicit(&q->tail, t + 1, memory_order_release);
     return 1;
 }
 
@@ -47,6 +54,7 @@ static GbtSong play_song;                     /* audio thread only             *
 static GbtPlayer player;                      /* audio thread only             */
 static ma_device device;
 static int device_open;
+static int midi_events;                       /* audio thread: MIDI events seen */
 
 /* status: seqlock, written by the audio thread. The payload is copied word
    by word with relaxed atomics, so reader and writer never race. */
@@ -59,6 +67,7 @@ static void publish_status(void) {
     memset(&s, 0, sizeof s);
     s.playing = player.playing; s.live = player.live;
     s.tempo = player.tempo; s.model = player.apu.model;
+    s.clock_sync = player.clock_sync; s.midi_events = midi_events;
     for (int ch = 0; ch < GBT_CHANNELS; ch++) {
         const GbtVoice *v = &player.v[ch];
         s.ch[ch].active = v->active;
@@ -97,6 +106,27 @@ void s8a_status(S8Status *out) {
 }
 
 /* ---- audio thread ---- */
+static int midi_instr[GBT_CHANNELS];          /* instrument per MIDI channel 1-4 */
+
+static void handle_midi(const Msg *m) {
+    int type = m->a, ch = m->b, d1 = m->c, d2 = (int)m->offset;
+    midi_events++;
+    switch (type) {
+    case MIDI_NOTE_ON:
+        if (ch < GBT_CHANNELS) gbt_note(&player, ch, d1, midi_instr[ch]);
+        break;
+    case MIDI_NOTE_OFF:                       /* monophonic: only the sounding note */
+        if (ch < GBT_CHANNELS && player.v[ch].note == d1) gbt_note_off(&player, ch);
+        break;
+    case MIDI_PROGRAM: if (ch < GBT_CHANNELS) midi_instr[ch] = d1 % GBT_NUM_INSTR; break;
+    case MIDI_CLOCK:    gbt_clock(&player); break;
+    case MIDI_START:    if (player.clock_sync) gbt_play(&player, 0); break;
+    case MIDI_CONTINUE: if (player.clock_sync && !player.playing) gbt_play(&player, 0); break;
+    case MIDI_STOP:     if (player.clock_sync) gbt_stop(&player); break;
+    }
+    (void)d2;
+}
+
 static void handle(const Msg *m) {
     switch (m->type) {
     case MSG_PATCH: memcpy((uint8_t *)&play_song + m->offset, m->data, m->len); break;
@@ -113,15 +143,21 @@ static void handle(const Msg *m) {
     case MSG_TEMPO: if (m->c >= 20) player.tempo = m->c; break;
     case MSG_PLAY_CHAIN:  gbt_play_chain(&player, m->a, m->c); break;
     case MSG_PLAY_PHRASE: gbt_play_phrase(&player, m->a, m->c); break;
+    case MSG_MIDI: handle_midi(m); break;
+    case MSG_SYNC: gbt_clock_sync(&player, m->a); break;
     }
 }
 
 static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
     (void)dev; (void)in;
-    unsigned h = atomic_load_explicit(&q_head, memory_order_relaxed);
-    unsigned t = atomic_load_explicit(&q_tail, memory_order_acquire);
-    for (; h != t; h++) handle(&queue[h & (QUEUE_SIZE - 1)]);
-    atomic_store_explicit(&q_head, h, memory_order_release);
+    Queue *qs[2] = { &ui_q, &midi_q };
+    for (int i = 0; i < 2; i++) {
+        Queue *q = qs[i];
+        unsigned h = atomic_load_explicit(&q->head, memory_order_relaxed);
+        unsigned t = atomic_load_explicit(&q->tail, memory_order_acquire);
+        for (; h != t; h++) handle(&q->buf[h & (q->size - 1)]);
+        atomic_store_explicit(&q->head, h, memory_order_release);
+    }
     gbt_render(&player, (int16_t *)out, (int)frames);
     publish_status();
 }
@@ -136,7 +172,7 @@ int s8a_sync(void) {
         if (!memcmp(a + off, b + off, len)) continue;
         Msg m = { .type = MSG_PATCH, .offset = (uint32_t)off, .len = (uint16_t)len };
         memcpy(m.data, a + off, len);
-        if (!q_push(&m)) return 0;
+        if (!q_push(&ui_q, &m)) return 0;
         memcpy(b + off, a + off, len);
     }
     return 1;
@@ -145,7 +181,7 @@ int s8a_sync(void) {
 static void send(uint8_t type, int a, int b, int c) {
     s8a_sync();                                   /* edits first, then the command */
     Msg m = { .type = type, .a = (int16_t)a, .b = (int16_t)b, .c = (int16_t)c };
-    while (!q_push(&m)) {                         /* queue full: wait for audio */
+    while (!q_push(&ui_q, &m)) {                  /* queue full: wait for audio */
         struct timespec ts = { 0, 1000000 };
         nanosleep(&ts, NULL);
         s8a_sync();
@@ -163,6 +199,55 @@ void s8a_model(int model)           { send(MSG_MODEL, model, 0, 0); }
 void s8a_tempo(int bpm)             { send(MSG_TEMPO, 0, 0, bpm); }
 void s8a_play_chain(int ch, int c)  { send(MSG_PLAY_CHAIN, ch, 0, c); }
 void s8a_play_phrase(int ch, int p) { send(MSG_PLAY_PHRASE, ch, 0, p); }
+void s8a_clock_sync(int on)         { send(MSG_SYNC, on, 0, 0); }
+
+/* ---- MIDI input thread ---- */
+static pthread_t midi_thread;
+static atomic_int midi_run;
+static int midi_fd = -1, midi_started;
+
+static void *midi_main(void *arg) {
+    (void)arg;
+    MidiParser mp;
+    midi_parser_init(&mp);
+    uint8_t buf[256];
+    while (atomic_load(&midi_run)) {
+        struct pollfd pfd = { midi_fd, POLLIN, 0 };
+        if (poll(&pfd, 1, 50) <= 0) continue;
+        ssize_t n = read(midi_fd, buf, sizeof buf);
+        if (n <= 0) {                                 /* FIFO without writer: wait */
+            struct timespec ts = { 0, 10000000 };
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        for (ssize_t i = 0; i < n; i++) {
+            MidiEvent ev;
+            if (!midi_parse(&mp, buf[i], &ev)) continue;
+            Msg m = { .type = MSG_MIDI, .a = (int16_t)ev.type, .b = (int16_t)ev.channel,
+                      .c = (int16_t)ev.data1, .offset = (uint32_t)ev.data2 };
+            q_push(&midi_q, &m);                      /* full: drop (audio stalled) */
+        }
+    }
+    return NULL;
+}
+
+int s8a_midi_open(const char *path) {
+    midi_fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (midi_fd < 0) return -1;
+    atomic_store(&midi_run, 1);
+    if (pthread_create(&midi_thread, NULL, midi_main, NULL)) { close(midi_fd); midi_fd = -1; return -1; }
+    midi_started = 1;
+    return 0;
+}
+
+static void midi_close(void) {
+    if (!midi_started) return;
+    atomic_store(&midi_run, 0);
+    pthread_join(midi_thread, NULL);
+    close(midi_fd);
+    midi_fd = -1;
+    midi_started = 0;
+}
 
 int s8a_start(const GbtSong *song, int rate, const char **device_name) {
     ui_song = song;
@@ -185,6 +270,7 @@ int s8a_start(const GbtSong *song, int rate, const char **device_name) {
 }
 
 void s8a_close(void) {
+    midi_close();
     if (device_open) ma_device_uninit(&device);
     device_open = 0;
 }

@@ -7,6 +7,7 @@
  */
 #include "../gbtrack.h"
 #include "../demo.h"
+#include "../midi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -290,6 +291,52 @@ static void test_stems(void) {
     for (int ch = 0; ch < GBT_CHANNELS; ch++) free(st[ch]);
 }
 
+static void test_midi_parser(void) {
+    /* note on C4, running-status note on E4 with a clock byte in the middle,
+       velocity-0 note off, SysEx (ignored), program change, note off, start */
+    static const uint8_t bytes[] = {
+        0x90, 60, 100,   64, 0xF8, 90,   60, 0,
+        0xF0, 0x7E, 0x90, 0x10, 0xF7,       /* status inside SysEx must not leak */
+        0x12,                               /* stray data after SysEx: ignored */
+        0xC1, 5,   0x81, 64, 0,   0xF2, 1, 2,   0x33, 0xFA };
+    MidiParser mp;
+    midi_parser_init(&mp);
+    MidiEvent ev[16];
+    int n = 0;
+    for (size_t i = 0; i < sizeof bytes; i++) if (midi_parse(&mp, bytes[i], &ev[n])) n++;
+    static const int want[][4] = {
+        { MIDI_NOTE_ON, 0, 60, 100 }, { MIDI_CLOCK, 0, 0, 0 }, { MIDI_NOTE_ON, 0, 64, 90 },
+        { MIDI_NOTE_OFF, 0, 60, 0 }, { MIDI_PROGRAM, 1, 5, 0 }, { MIDI_NOTE_OFF, 1, 64, 0 },
+        { MIDI_START, 0, 0, 0 } };
+    int ok = n == 7;
+    for (int i = 0; ok && i < 7; i++)
+        ok = ev[i].type == want[i][0] && ev[i].channel == want[i][1] &&
+             ev[i].data1 == want[i][2] && ev[i].data2 == want[i][3];
+    CHECK(ok, "MIDI parser: %d events, running status, realtime, sysex", n);
+}
+
+static void test_clock_sync(void) {
+    gbt_song_init(&song);
+    song.instr[0].envelope = 0xF0;
+    gbt_phrase(&song, 0, "C-4 00 ---  D-4 00 ---  E-4 00 ---");
+    gbt_chain(&song, 0, "00 00");
+    gbt_song_rows(&song, 0, "00 -- -- --");
+    gbt_init(&player, &song, RATE);
+    gbt_clock_sync(&player, 1);
+    gbt_play(&player, 0);
+    gbt_render(&player, buf, RATE);                          /* no clock: no progress */
+    CHECK(!player.v[0].pos_valid, "clock sync: nothing plays without clock");
+    for (int i = 0; i < 6; i++) gbt_clock(&player);         /* one row (groove 6) */
+    gbt_render(&player, buf, 64);
+    CHECK(player.v[0].pos_valid && player.v[0].pos_phrase_row == 0 && player.v[0].note == 60,
+          "clock sync: first pulse plays row 0");
+    for (int i = 0; i < 6; i++) gbt_clock(&player);
+    gbt_render(&player, buf, 64);
+    CHECK(player.v[0].pos_phrase_row == 1 && player.v[0].note == 62, "clock sync: 6 more pulses = next row");
+    gbt_note_off(&player, 0);
+    CHECK(!player.v[0].playing, "note off releases the channel");
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -349,6 +396,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
+        test_midi_parser(); test_clock_sync();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB);
     const char *golden = "tests/golden.txt";

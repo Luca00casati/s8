@@ -14,7 +14,7 @@
 #include "gbtrack.h"
 
 typedef struct {
-    int playing, live, tempo, model;
+    int playing, live, tempo, model, clock_sync, midi_events;
     struct {
         int active, muted, sounding, note, instr, queued;
         int pos_valid, song_row, chain, chain_row, phrase, phrase_row, solo;
@@ -43,5 +43,12 @@ void s8a_live(int on);
 void s8a_live_queue(int channel, int row);   /* row or GBT_LIVE_STOP */
 void s8a_model(int model);
 void s8a_tempo(int bpm);
+
+/* MIDI input from a raw MIDI device (/dev/snd/midiC1D0, /dev/midi1) or a
+ * FIFO, read on its own thread. Channels 1-4 play PU1 PU2 WAV NOI;
+ * program change picks the instrument (0-63). Returns 0 or -1. */
+int  s8a_midi_open(const char *path);
+/* Follow MIDI clock (24 pulses per beat), Start and Stop. */
+void s8a_clock_sync(int on);
 
 #endif
