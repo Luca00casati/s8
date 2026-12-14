@@ -84,6 +84,26 @@ drums (`b`).
 The UI and audio threads never share a lock: edits travel to the audio
 thread as small patches through a lock-free queue (`s8audio.c`).
 
+## Speech
+
+A small formant synthesizer (`speech.c`) turns words into drum-kit samples,
+which then play on the wave channel like any kit sound: 4-bit, ~11.5 kHz,
+as LSDJ's speech does. Words are written in ARPAbet phonemes:
+
+```sh
+./song --say "HH AH L OW  _  W ER L D" -o hello.wav    # hear a word
+./song --say "G EY M B OY" --pitch 160 -o gameboy.wav
+```
+
+In the editor, `w` on the KIT screen speaks into the selected slot
+(`HH AH L OW @160` sets the pitch); `p` plays it, and phrases show the slot's
+name. Phonemes: vowels `AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW`, and
+`B CH D DH F G HH JH K L M N NG P R S SH T TH V W Y Z ZH`; `_` is a pause,
+stress digits (`AH0`) are ignored. A glottal pulse (voiced sounds) and noise
+(fricatives, bursts, aspiration) go through three formant resonators that
+glide between phonemes. Measured: every vowel's formants within 5% of their
+targets, fricatives centred where they should be (S 4.9 kHz, SH 3.0 kHz).
+
 ## Exporting songs (`.vgm`, `.gbs`)
 
 `./song --vgm` / `--gbs`, or `Ctrl-E` in the editor with a `.vgm` / `.gbs`

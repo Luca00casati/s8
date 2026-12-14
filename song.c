@@ -7,9 +7,12 @@
  *   ./song my.s8 --vgm out.vgm      export a .vgm register log
  *   ./song my.s8 --gbs out.gbs      export a .gbs (plays in GBS players / on hardware)
  *   ./song --save-demo demo.s8      write the built-in demo as a .s8 file
+ *   ./song --say "HH AH L OW" [-o out.wav] [--pitch 110]
+ *                                   speak a word (ARPAbet) as the tracker plays it
  *   options: --cgb (Game Boy Color sound), --loops N (default 2)
  */
 #include "demo.h"
+#include "speech.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +24,7 @@ static GbtSong song;
 static int usage(void) {
     fprintf(stderr, "usage: song [--cgb] [--loops N] [--stems] [-o out.wav] [song.s8 [out.wav]]\n"
                     "       song [song.s8] --vgm out.vgm | --gbs out.gbs\n"
+                    "       song --say \"HH AH L OW\" [-o out.wav] [--pitch HZ]\n"
                     "       song --save-demo out.s8\n");
     return 2;
 }
@@ -37,7 +41,8 @@ static int render(const char *path, int model, int loops, unsigned mask) {
 }
 
 int main(int argc, char **argv) {
-    const char *in = NULL, *out = "song.wav", *vgm = NULL, *gbs = NULL;
+    const char *in = NULL, *out = "song.wav", *vgm = NULL, *gbs = NULL, *say = NULL;
+    int pitch = 110;
     int cgb = 0, loops = 2, stems = 0, nfiles = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--save-demo")) {
@@ -53,6 +58,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "--vgm") && i + 1 < argc) vgm = argv[++i];
         else if (!strcmp(argv[i], "--gbs") && i + 1 < argc) gbs = argv[++i];
+        else if (!strcmp(argv[i], "--say") && i + 1 < argc) say = argv[++i];
+        else if (!strcmp(argv[i], "--pitch") && i + 1 < argc) pitch = atoi(argv[++i]);
         else if (argv[i][0] == '-') return usage();
         else if (nfiles == 0) { in = argv[i]; nfiles++; }
         else if (nfiles == 1) { out = argv[i]; nfiles++; }
@@ -60,6 +67,24 @@ int main(int argc, char **argv) {
     }
     if (loops < 1) loops = 1;
 
+    if (say) {                               /* a word through a kit slot, as in the tracker */
+        static GbtPlayer p;
+        char err[96];
+        gbt_song_init(&song);
+        if (gbt_kit_speak(&song, 0, 0, say, pitch, err, sizeof err)) { fprintf(stderr, "%s\n", err); return 1; }
+        song.instr[0].kit = 0;
+        gbt_init(&p, &song, RATE);
+        gbt_note(&p, GBT_WAV, GBT_KIT_NOTE(0), 0);
+        int frames = song.kits[0].length[0] * RATE / GBT_KIT_RATE + RATE / 4;
+        int16_t *pcm = malloc((size_t)frames * 4);
+        if (!pcm) return 1;
+        gbt_render(&p, pcm, frames);
+        int r = gbt_write_wav(out, pcm, frames, RATE);
+        free(pcm);
+        if (r) { perror(out); return 1; }
+        printf("wrote %s (%.2f s)\n", out, (double)frames / RATE);
+        return 0;
+    }
     if (in) {
         char err[128];
         if (gbt_song_load(&song, in, err, sizeof err)) { fprintf(stderr, "%s: %s\n", in, err); return 1; }

@@ -12,6 +12,7 @@
 #include "../m3u.h"
 #include "../inflate.h"
 #include "../vgm.h"
+#include "../speech.h"
 #include "inflate_vectors.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -592,6 +593,57 @@ static void test_export(void) {
     CHECK(gbt_song_uses_kits(&song), "the demo's kit section is detected");
 }
 
+static double tcos(double x) {                  /* tests link without libm */
+    double x2 = x * x, t = 1, s = 1;
+    for (int n = 1; n < 14; n++) { t *= -x2 / ((2 * n - 1) * (2 * n)); s += t; }
+    return s;
+}
+
+static double band(const int16_t *x, int n, int rate, double f) {   /* Goertzel energy */
+    double w = 2 * 3.14159265358979 * f / rate, c = 2 * tcos(w), s1 = 0, s2 = 0;
+    for (int i = 0; i < n; i++) { double s0 = x[i] / 32768.0 + c * s1 - s2; s2 = s1; s1 = s0; }
+    return s1 * s1 + s2 * s2 - c * s1 * s2;
+}
+
+static void test_speech(void) {
+    static int16_t pcm[16000 * 2];
+    char err[80];
+    int n = speech_render("HH AH L OW", 110, 100, pcm, 32000, 16000, err, sizeof err);
+    CHECK(n == 7040, "speech: 'hello' lasts 440 ms (%d samples)", n);
+    CHECK(speech_render("HH XQ", 110, 100, pcm, 32000, 16000, err, sizeof err) < 0 && strstr(err, "XQ"),
+          "speech: unknown phoneme reported (%s)", err);
+    /* IY has its 2nd formant at ~2290 Hz, AA at ~1090 Hz */
+    double iy, aa;
+    n = speech_render("IY IY", 110, 100, pcm, 32000, 16000, err, sizeof err);
+    iy = band(pcm + n / 2 - 1024, 2048, 16000, 2290) / band(pcm + n / 2 - 1024, 2048, 16000, 1090);
+    n = speech_render("AA AA", 110, 100, pcm, 32000, 16000, err, sizeof err);
+    aa = band(pcm + n / 2 - 1024, 2048, 16000, 2290) / band(pcm + n / 2 - 1024, 2048, 16000, 1090);
+    CHECK(iy > 10 * aa, "speech: IY vs AA formants (2.3k/1.1k energy %.2f vs %.2f)", iy, aa);
+    /* S is a higher hiss than SH */
+    double s_hi, sh_hi;
+    n = speech_render("S S", 110, 100, pcm, 32000, 16000, err, sizeof err);
+    s_hi = band(pcm + n / 2 - 1024, 2048, 16000, 4800) / band(pcm + n / 2 - 1024, 2048, 16000, 2700);
+    n = speech_render("SH SH", 110, 100, pcm, 32000, 16000, err, sizeof err);
+    sh_hi = band(pcm + n / 2 - 1024, 2048, 16000, 4800) / band(pcm + n / 2 - 1024, 2048, 16000, 2700);
+    CHECK(s_hi > 3 * sh_hi, "speech: S above SH (%.2f vs %.2f)", s_hi, sh_hi);
+    /* into a kit slot, played by a kit instrument on the wave channel */
+    gbt_song_init(&song);
+    CHECK(gbt_kit_speak(&song, 0, 2, "G EY M B OY", 120, err, sizeof err) == 0 &&
+          !strcmp(song.kits[0].name[2], "GEY") && song.kits[0].length[2] > GBT_KIT_RATE / 2, "speech into a kit slot");
+    song.instr[0].kit = 0;
+    long level[2];
+    for (int play = 0; play < 2; play++) {                 /* silence vs the word */
+        gbt_init(&player, &song, RATE);
+        if (play) gbt_note(&player, GBT_WAV, GBT_KIT_NOTE(2), 0);
+        gbt_render(&player, buf, RATE / 2);
+        long e = 0;
+        for (int i = 0; i < RATE / 2; i++) e += buf[2 * i] > 0 ? buf[2 * i] : -buf[2 * i];
+        level[play] = e / (RATE / 2);
+    }
+    CHECK(level[1] > 20 * (level[0] + 10) && player.v[GBT_WAV].playing,
+          "the word plays on the wave channel (level %ld vs silence %ld)", level[1], level[0]);
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -671,7 +723,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";

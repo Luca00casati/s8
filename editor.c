@@ -9,6 +9,7 @@
 #include "gbtrack.h"
 #include "demo.h"
 #include "s8audio.h"
+#include "speech.h"
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -233,7 +234,7 @@ static const int SCR_ITEMS[SCR_COUNT] = {           /* item count per screen */
     GBT_NUM_GROOVES, GBT_NUM_WAVES, GBT_NUM_KITS, 0 };
 static const char *const CH_NAME[GBT_CHANNELS] = { "PU1", "PU2", "WAV", "NOI" };
 
-enum { P_NONE, P_OPEN, P_SAVE, P_EXPORT, P_STEMS, P_KITWAV, P_KITNAME };
+enum { P_NONE, P_OPEN, P_SAVE, P_EXPORT, P_STEMS, P_KITWAV, P_KITNAME, P_SAY };
 
 static GbtSong song;                      /* the song being edited (UI thread) */
 static GbtSong defsong;                   /* defaults, to find unused items   */
@@ -444,7 +445,7 @@ static Cell get_cell(int s, int row, int col) {
         break;
     case SCR_KIT:
         c.type = C_ACTION;
-        c.help = "Enter load .wav, n name, p preview, Del remove, b built-in, x clear kit";
+        c.help = "Enter load .wav, w speak a word, n name, p preview, Del remove, b built-in, x clear kit";
         break;
     case SCR_PROJECT:
         if (row == 0) { c.type = C_DEC; c.ip = &song.tempo; c.min = 40; c.max = 400; c.label = "tempo";
@@ -700,6 +701,18 @@ static void prompt_key(int k) {
         int kit = ed.item[SCR_KIT], slot = ed.row[SCR_KIT];
         if (gbt_kit_load_wav(&song, kit, slot, s)) message(1, "cannot load %s (PCM .wav? kit full?)", s);
         else message(0, "loaded %s into kit %X slot %X as %s", s, kit, slot, song.kits[kit].name[slot]);
+        break;
+    }
+    case P_SAY: {                                 /* "HH AH L OW" or "HH AH L OW @160" */
+        char text[512], err[96];
+        snprintf(text, sizeof text, "%s", s);
+        int pitch = 110;
+        char *at = strchr(text, '@');
+        if (at) { pitch = atoi(at + 1); *at = 0; }
+        int kit = ed.item[SCR_KIT], slot = ed.row[SCR_KIT];
+        if (gbt_kit_speak(&song, kit, slot, text, pitch, err, sizeof err)) message(1, "%s", err);
+        else message(0, "said it into kit %X slot %X (%.2f s): p to hear it", kit, slot,
+                     song.kits[kit].length[slot] / (double)GBT_KIT_RATE);
         break;
     }
     case P_KITNAME:
@@ -1017,6 +1030,12 @@ static void kit_key(int k) {
         gbt_kit_remove(&song, kit, slot);
         message(0, "removed slot %X (%d samples free)", slot, GBT_KIT_SAMPLES - K->used);
         break;
+    case 'w': {
+        char label[80];
+        snprintf(label, sizeof label, "say (ARPAbet, e.g. HH AH L OW, @pitch): ");
+        start_prompt(P_SAY, label, "");
+        break;
+    }
     case 'n': {
         char label[48];
         snprintf(label, sizeof label, "name for kit %X slot %X (3 chars): ", kit, slot);
@@ -1079,7 +1098,7 @@ static void handle_key(int k) {
         cell_set(&c, v < 0 ? 0 : v > 15 ? 15 : v);
         return;
     }
-    if (s == SCR_KIT && (k == K_ENTER || k == K_DEL || k == K_BKSP || k == 'b' || k == 'x' || k == 'p' || k == 'n')) {
+    if (s == SCR_KIT && (k == K_ENTER || k == K_DEL || k == K_BKSP || k == 'b' || k == 'x' || k == 'p' || k == 'n' || k == 'w')) {
         kit_key(k);
         return;
     }
@@ -1423,7 +1442,7 @@ static void draw_help(void) {
         "Ctrl-S save  Ctrl-W save as  Ctrl-O open  Ctrl-Q quit  Ctrl-T export stems",
         "Ctrl-E export: the name picks the format (.wav, .vgm or .gbs)",
         "WAVE: Up/Down change sample, s t w q = sine triangle saw square",
-        "KIT: Enter load .wav, n name, p preview, Del remove, b built-in, x clear kit",
+        "KIT: Enter .wav, w speak (ARPAbet), n name, p preview, Del remove, b drums, x clear",
     };
     int n = (int)(sizeof L / sizeof L[0]);
     for (int i = 0; i < n && 2 + i < H; i++) put(2, 2 + i, i == 0 ? A_TITLE : A_NORM, L[i]);
