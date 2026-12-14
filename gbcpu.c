@@ -178,7 +178,7 @@ int gb_cpu_step(GbCpu *c) {
     uint8_t op = fetch(c);
     switch (op) {
     case 0x00: break;                                                    /* NOP */
-    case 0x10: fetch(c); break;                                          /* STOP: as NOP */
+    case 0x10: fetch(c); if (c->stop) c->stop(c->user); break;         /* STOP */
     case 0x76:                                                           /* HALT */
         if (!c->ime && !enable && pending(c)) c->halt_bug = 1;   /* EI;HALT is serviced normally */
         else c->halted = 1;

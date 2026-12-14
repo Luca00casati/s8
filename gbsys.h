@@ -36,6 +36,10 @@ typedef struct {
     uint16_t div;                     /* internal 16-bit divider; DIV = div >> 8 */
     uint8_t tima, tma, tac;
     uint32_t lcd_clock;               /* position within the 70224-clock frame */
+    uint64_t real_clock;              /* time at normal speed (APU, video)     */
+    /* Game Boy Color: KEY1 speed switching; double speed makes the CPU,
+       timer and DIV twice as fast, while sound and video keep real time */
+    int cgb_pref, cgb, double_speed, key1_armed;
     /* audio */
     int sample_rate;
     uint64_t frames_done;             /* APU frames rendered so far */
@@ -55,6 +59,10 @@ int  gb_sys_load_rom(GbSys *s, const uint8_t *data, size_t size, int sample_rate
 int  gb_sys_load_gbs(GbSys *s, const uint8_t *data, size_t size, int sample_rate);
 /* .gbs: restart with another track (0-based). */
 void gb_sys_start_track(GbSys *s, int track);
+/* Run as a Game Boy Color (CGB sound, KEY1 double speed). Kept across
+ * resets and track changes. .gbs files that ask for double speed (TAC
+ * bit 7) always run as a CGB, in double speed. */
+void gb_sys_set_cgb(GbSys *s, int on);
 /* Run until `frames` stereo frames are produced (out may be NULL). */
 void gb_sys_run(GbSys *s, int16_t *out, int frames);
 void gb_sys_free(GbSys *s);

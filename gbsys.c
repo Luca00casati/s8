@@ -8,7 +8,7 @@
 
 /* ---------------- APU sync ---------------- */
 static void apu_sync(GbSys *s) {
-    uint64_t target = s->cpu.clocks * (uint64_t)s->sample_rate / GB_CPU_HZ;
+    uint64_t target = s->real_clock * (uint64_t)s->sample_rate / GB_CPU_HZ;
     while (s->frames_done < target) {
         int n = (int)(target - s->frames_done);
         if (s->pcm_len + n > s->pcm_cap) {
@@ -33,20 +33,28 @@ static void tima_inc(GbSys *s) {
 
 static void tick(void *user, int clocks) {
     GbSys *s = user;
+    int real = s->double_speed ? 2 : 4;          /* real time per M-cycle */
     for (int i = 0; i < clocks; i += 4) {
-        uint16_t old = s->div;
+        uint16_t old = s->div;                   /* DIV and timer run at CPU speed */
         s->div = (uint16_t)(s->div + 4);
         if (s->tac & 4) {
             uint16_t m = (uint16_t)(1u << TIMA_BIT[s->tac & 3]);
             if ((old & m) && !(s->div & m)) tima_inc(s);
         }
+        s->real_clock += (uint64_t)real;
         int lcd_on = (s->io[0x40] & 0x80) || s->is_gbs;
-        if (lcd_on) {
+        if (lcd_on) {                            /* video runs in real time */
             uint32_t before = s->lcd_clock;
-            s->lcd_clock = (s->lcd_clock + 4) % FRAME_CLOCKS;
+            s->lcd_clock = (s->lcd_clock + (uint32_t)real) % FRAME_CLOCKS;
             if (before < 144 * LINE_CLOCKS && s->lcd_clock >= 144 * LINE_CLOCKS) s->io[0x0F] |= 0x01;
         }
     }
+}
+
+/* STOP with KEY1 armed switches speed (CGB) */
+static void stop(void *user) {
+    GbSys *s = user;
+    if (s->cgb && s->key1_armed) { s->double_speed = !s->double_speed; s->key1_armed = 0; }
 }
 
 /* ---------------- memory map ---------------- */
@@ -67,7 +75,8 @@ static uint8_t io_read(GbSys *s, uint16_t a) {
         return (uint8_t)(0x80 | (s->io[0x41] & 0x78) | (ly == s->io[0x45] ? 4 : 0) | mode);
     }
     case 0x44: return (s->io[0x40] & 0x80) ? (uint8_t)(s->lcd_clock / LINE_CLOCKS) : 0;
-    case 0x4D: return 0xFF;                                   /* no CGB double speed */
+    case 0x4D:                                                /* KEY1 */
+        return s->cgb ? (uint8_t)(0x7E | s->double_speed << 7 | s->key1_armed) : 0xFF;
     }
     return s->io[r];
 }
@@ -96,6 +105,7 @@ static void io_write(GbSys *s, uint16_t a, uint8_t v) {
     case 0x40:
         if ((v & 0x80) && !(s->io[0x40] & 0x80)) s->lcd_clock = 0;
         break;
+    case 0x4D: if (s->cgb) s->key1_armed = v & 1; return;
     case 0x46:                                                /* OAM DMA (instant) */
         for (int i = 0; i < 0xA0; i++) s->oam[i] = s->cpu.read(s, (uint16_t)(v << 8 | i));
         break;
@@ -148,16 +158,19 @@ static void reset(GbSys *s, int sample_rate) {
     uint8_t *rom = s->rom;
     size_t size = s->rom_size;
     int16_t *pcm = s->pcm;
-    int cap = s->pcm_cap, is_gbs = s->is_gbs;
+    int cap = s->pcm_cap, is_gbs = s->is_gbs, cgb_pref = s->cgb_pref;
     GbsInfo info = s->gbs;
     memset(s, 0, sizeof *s);
     s->rom = rom; s->rom_size = size; s->pcm = pcm; s->pcm_cap = cap;
-    s->is_gbs = is_gbs; s->gbs = info;
+    s->is_gbs = is_gbs; s->gbs = info; s->cgb_pref = cgb_pref;
     s->banks = (int)((size + 0x3FFF) / 0x4000);
     s->rom_bank = 1;
     s->sample_rate = sample_rate;
     gb_cpu_init(&s->cpu, s, bus_read, bus_write, tick);
+    s->cpu.stop = stop;
     gb_apu_init(&s->apu, sample_rate);
+    s->cgb = s->cgb_pref || (is_gbs && (info.tac & 0x80));
+    if (s->cgb) gb_apu_set_model(&s->apu, GB_MODEL_CGB);
     s->io[0x40] = 0x91;                                       /* LCD on, as after boot */
     s->io[0x0F] = 0xE1;
     s->div = 0xABCC;
@@ -230,10 +243,17 @@ void gb_sys_start_track(GbSys *s, int track) {
     s->tma = g->tma;
     s->tima = g->tma;                                         /* first period is a full one */
     s->tac = g->tac & 7;
+    s->double_speed = (g->tac & 0x80) != 0;                   /* CGB double-speed rip */
     s->ie = (g->tac & 4) ? 0x04 : 0x01;                       /* play on timer or vblank */
     s->io[0x0F] = 0;
     s->lcd_clock = 0;
     s->pcm_len = 0;
+}
+
+void gb_sys_set_cgb(GbSys *s, int on) {
+    s->cgb_pref = on != 0;
+    s->cgb = s->cgb_pref || (s->is_gbs && (s->gbs.tac & 0x80));
+    gb_apu_set_model(&s->apu, s->cgb ? GB_MODEL_CGB : GB_MODEL_DMG);
 }
 
 void gb_sys_run(GbSys *s, int16_t *out, int frames) {

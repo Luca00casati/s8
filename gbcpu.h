@@ -25,6 +25,7 @@ struct GbCpu {
     uint8_t (*read)(void *user, uint16_t addr);
     void    (*write)(void *user, uint16_t addr, uint8_t v);
     void    (*tick)(void *user, int clocks);
+    void    (*stop)(void *user);          /* optional: STOP (CGB speed switch) */
 };
 
 /* Registers as after the DMG boot ROM (A=01, PC=0100...). */

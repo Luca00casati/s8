@@ -381,6 +381,37 @@ static void test_gbs(void) {
         for (int i = 0; i < RATE; i++) e += buf[2 * i] > 0 ? buf[2 * i] : -buf[2 * i];
         CHECK(e / RATE > 500, "gbs makes sound (mean level %ld)", e / RATE);
     }
+
+    /* CGB double speed (TAC bit 7): CPU and timer twice as fast, video not */
+    size_t n = make_gbs(file, 256 - 128, 0x84);              /* 8192 Hz timer / 128 = 64 Hz */
+    gb_sys_load_gbs(&gsys, file, n, RATE);
+    gb_sys_run(&gsys, buf, RATE);
+    CHECK(gsys.double_speed && gsys.cgb && gsys.apu.model == GB_MODEL_CGB, "double-speed gbs runs as CGB");
+    CHECK(gsys.wram[0] >= 62 && gsys.wram[0] <= 65, "double-speed timer play rate %d/s, want ~64 (32 if not doubled)", gsys.wram[0]);
+    n = make_gbs(file, 0, 0x80);                              /* double speed, vblank */
+    gb_sys_load_gbs(&gsys, file, n, RATE);
+    gb_sys_run(&gsys, buf, RATE);
+    CHECK(gsys.wram[0] >= 58 && gsys.wram[0] <= 61, "double-speed vblank stays ~60/s (%d)", gsys.wram[0]);
+    double ratio = (double)gsys.cpu.clocks / (double)gsys.real_clock;
+    CHECK(ratio > 1.99 && ratio < 2.01, "double speed: CPU clocks / real time = %.3f", ratio);
+
+    /* KEY1 + STOP switches speed on a CGB, does nothing on a DMG */
+    static const uint8_t key1_code[] = {
+        0x3E,0x01, 0xE0,0x4D, 0x10,0x00, 0xF0,0x4D, 0xEA,0x02,0xC0, 0xC9,     /* init */
+        0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0xC9 };              /* play at 0420 */
+    n = make_gbs(file, 0, 0);
+    memcpy(file + 0x70, key1_code, sizeof key1_code);
+    for (int cgb = 0; cgb < 2; cgb++) {
+        gb_sys_load_gbs(&gsys, file, n, RATE);
+        gb_sys_set_cgb(&gsys, cgb);
+        gb_sys_start_track(&gsys, 0);
+        gb_sys_run(&gsys, buf, RATE / 10);
+        int want = cgb ? 0xFE : 0xFF;
+        CHECK(gsys.wram[2] == want && gsys.double_speed == cgb, "%s: KEY1 after STOP = %02X (want %02X)",
+              cgb ? "CGB" : "DMG", gsys.wram[2], want);
+    }
+    gb_sys_start_track(&gsys, 1);                             /* the CGB setting survives */
+    CHECK(gsys.cgb && gsys.apu.model == GB_MODEL_CGB, "CGB setting kept across track changes");
     gb_sys_free(&gsys);
     CHECK(gb_sys_load_gbs(&gsys, (const uint8_t *)"GBX", 3, RATE) != 0, "bad gbs rejected");
 }

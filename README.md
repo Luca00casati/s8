@@ -93,8 +93,11 @@ thread as small patches through a lock-free queue (`s8audio.c`).
 
 `.gbs` files hold a game's sound driver and music data; they run on the
 emulated CPU with a small built-in driver (init once, then play on the
-timer or vertical-blank interrupt, as the file asks). No `.gbs` files are
-included: use your own.
+timer or vertical-blank interrupt, as the file asks). Game Boy Color rips
+that ask for double speed run as a CGB at double CPU speed (timer and DIV
+too; sound and video keep real time), and drivers that switch speed
+themselves with KEY1 + STOP work as well. `--cgb` runs any file on a Game
+Boy Color. No `.gbs` files are included: use your own.
 
 ## MIDI
 

@@ -85,14 +85,14 @@ int main(int argc, char **argv) {
     fclose(f);
     if (gb_sys_load_gbs(&sys, data, (size_t)size, RATE)) { fprintf(stderr, "%s: not a supported .gbs file\n", file); return 1; }
     free(data);
-    if (cgb) gb_apu_set_model(&sys.apu, GB_MODEL_CGB);
+    if (cgb) gb_sys_set_cgb(&sys, 1);                  /* kept across track changes */
     if (track < 0) track = sys.gbs.first_track;
     if (track >= sys.gbs.tracks) track = sys.gbs.tracks - 1;
     gb_sys_start_track(&sys, track);
-    if (cgb) gb_apu_set_model(&sys.apu, GB_MODEL_CGB);
 
     printf("%s\n%s\n%s\n", sys.gbs.title, sys.gbs.author, sys.gbs.copyright);
-    printf("%d tracks, play driven by %s\n", sys.gbs.tracks, (sys.gbs.tac & 4) ? "the timer" : "vblank");
+    printf("%d tracks, play driven by %s%s\n", sys.gbs.tracks, (sys.gbs.tac & 4) ? "the timer" : "vblank",
+           (sys.gbs.tac & 0x80) ? ", CGB double speed" : "");
 
     if (wav) {                                   /* offline render */
         int frames = seconds * RATE;
