@@ -144,6 +144,20 @@ description is at the top of [`gbtsong.c`](gbtsong.c), and the command list
 
 ## Library
 
+The engine builds as a static library with no dependencies (not even
+libm), usable from C or C++:
+
+```sh
+make lib                                    # libs8.a
+make install PREFIX=/usr/local              # include/s8/*.h, lib/libs8.a, s8.pc
+cc app.c $(pkg-config --cflags --libs s8)   # then #include <s8/gbtrack.h>
+```
+
+The version is in `S8_VERSION` (header) and `gbt_version()` (library);
+it is 0.1.0, so the API may still change before 1.0. `gbt_render_song()`
+renders a song offline (with a channel mask for stems) and
+`gbt_write_wav()` saves it.
+
 ```c
 #include "gbtrack.h"
 

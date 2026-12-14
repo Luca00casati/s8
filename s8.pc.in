@@ -1,0 +1,9 @@
+prefix=@PREFIX@
+includedir=${prefix}/include
+libdir=${prefix}/lib
+
+Name: s8
+Description: Game Boy sound chip emulator and LSDJ-style tracker engine
+Version: @VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -ls8

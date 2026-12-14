@@ -24,6 +24,8 @@ static const uint16_t BASE[4] = {0xFF10, 0xFF15, 0xFF1A, 0xFF1F};
 
 static int clampi(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi : x; }
 
+const char *gbt_version(void) { return S8_VERSION; }
+
 /* ================= pitch ================= */
 /* pitch = MIDI note * 256 + fine. Returns 131072/Hz in 16.16. */
 static int64_t period16(int pitch) {

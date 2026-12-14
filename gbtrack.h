@@ -46,6 +46,17 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "gbapu.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Library version. The API may still change before 1.0. */
+#define S8_VERSION_MAJOR 0
+#define S8_VERSION_MINOR 1
+#define S8_VERSION_PATCH 0
+#define S8_VERSION "0.1.0"
+/* Version of the linked library (compare with S8_VERSION from the header). */
+const char *gbt_version(void);
 
 enum { GBT_PU1, GBT_PU2, GBT_WAV, GBT_NOI, GBT_CHANNELS };
 
@@ -265,4 +276,7 @@ int  gbt_render_song(const GbtSong *s, int rate, int model, int loops,
 /* Write interleaved stereo int16 as a .wav file. Returns 0 or -1. */
 int  gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

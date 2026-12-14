@@ -16,6 +16,9 @@
 #ifndef GBAPU_H
 #define GBAPU_H
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define GB_CPU_HZ        4194304
 enum { GB_MODEL_DMG, GB_MODEL_CGB };
@@ -77,4 +80,7 @@ void    gb_apu_set_gain(GbApu *apu, float gain);
  * changes its volume without a retrigger (used for click-free volume). */
 void    gb_apu_set_model(GbApu *apu, int model);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

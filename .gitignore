@@ -4,6 +4,8 @@
 /editor
 tests/run_tests
 tests/run_accuracy
+tests/cxx_check
+*.a
 *.o
 # rendered audio / scratch files
 *.wav
