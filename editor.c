@@ -132,10 +132,10 @@ static void term_setup(void) {
     if (write(STDOUT_FILENO, s, strlen(s)) < 0) { /* ignore */ }
 }
 
-enum { A_NORM, A_DIM, A_CUR, A_HEAD, A_PLAY, A_TITLE, A_MSG, A_TAB, A_BAR, A_WARN, A_COUNT };
+enum { A_NORM, A_DIM, A_CUR, A_HEAD, A_PLAY, A_TITLE, A_MSG, A_TAB, A_BAR, A_WARN, A_SEL, A_COUNT };
 static const char *const ATTR_ESC[A_COUNT] = {
     "\x1b[0m", "\x1b[0;90m", "\x1b[0;7m", "\x1b[0;1m", "\x1b[0;1;32m",
-    "\x1b[0;1;36m", "\x1b[0;33m", "\x1b[0;1;7;36m", "\x1b[0;36m", "\x1b[0;1;31m" };
+    "\x1b[0;1;36m", "\x1b[0;33m", "\x1b[0;1;7;36m", "\x1b[0;36m", "\x1b[0;1;31m", "\x1b[0;30;46m" };
 
 typedef struct { uint32_t ch; uint8_t attr; } Px;
 static Px *scr, *prev;
@@ -254,6 +254,8 @@ static struct {
     int msg_warn;
     int prompt; char prompt_label[96]; char prompt_buf[512];
     int clip_kind, clip_len; uint8_t clip[512];
+    int last_clip;                       /* CLIP_ITEM or CLIP_BLOCK: what Ctrl-V pastes */
+    int sel, sel_screen, sel_item, sel_row, sel_col;    /* block selection anchor */
 } ed;
 
 static void message(int warn, const char *fmt, ...) {
@@ -315,6 +317,7 @@ typedef struct {
     const char *const *names; int nnames;
     int link;              /* screen opened by Enter, or -1            */
     uint8_t *param;        /* cmd: its parameter                       */
+    uint8_t *owner;        /* parameter: its command letter (empty if 0) */
     const char *label, *help;
 } Cell;
 
@@ -409,7 +412,7 @@ static Cell get_cell(int s, int row, int col) {
         else if (col == 1) { c.type = C_HEX; c.p = &stp->instr; c.max = GBT_NUM_INSTR - 1; c.none_ok = 1;
                              c.link = SCR_INSTR; c.help = "instrument  (Enter open, ^N new)"; }
         else if (col == 2) { c.type = C_CMD; c.p = (uint8_t *)&stp->cmd; c.param = &stp->param; }
-        else { c.type = C_HEX; c.p = &stp->param; c.max = 255; c.wrap = 1; }
+        else { c.type = C_HEX; c.p = &stp->param; c.max = 255; c.wrap = 1; c.owner = (uint8_t *)&stp->cmd; }
         break;
     }
     case SCR_INSTR: {
@@ -426,7 +429,8 @@ static Cell get_cell(int s, int row, int col) {
         case 1: c.type = C_HEX; c.p = (uint8_t *)&t->transpose[row]; c.max = 255; c.wrap = 1;
                 c.help = "transpose, signed semitones, relative to the note"; break;
         case 2: case 4: c.type = C_CMD; c.p = (uint8_t *)&t->cmd[col / 4][row]; c.param = &t->param[col / 4][row]; break;
-        default: c.type = C_HEX; c.p = &t->param[col / 4][row]; c.max = 255; c.wrap = 1; break;
+        default: c.type = C_HEX; c.p = &t->param[col / 4][row]; c.max = 255; c.wrap = 1;
+                 c.owner = (uint8_t *)&t->cmd[col / 4][row]; break;
         }
         break;
     }
@@ -801,8 +805,170 @@ static void move_cursor(int dr, int dc) {
     if (s == SCR_SONG) ed.channel = ed.col[s];
 }
 
+/* ---------------- block selection ---------------- */
+enum { CLIP_NONE, CLIP_ITEM, CLIP_BLOCK };
+#define BLOCK_MAX (GBT_SONG_ROWS * GBT_CHANNELS)
+
+typedef struct { int type, max, none_ok, wrap, nib, val; } BlockCell;
+static struct { int rows, cols; BlockCell cell[BLOCK_MAX]; } block;
+
+static int sel_ok(int s) {
+    return s == SCR_SONG || s == SCR_CHAIN || s == SCR_PHRASE || s == SCR_TABLE ||
+           s == SCR_GROOVE || s == SCR_WAVE;
+}
+static int sel_live(void) {
+    return ed.sel && ed.sel_screen == ed.screen && ed.sel_item == ed.item[ed.screen];
+}
+static void sel_rect(int *r0, int *r1, int *c0, int *c1) {
+    int s = ed.screen;
+    *r0 = ed.sel_row < ed.row[s] ? ed.sel_row : ed.row[s];
+    *r1 = ed.sel_row < ed.row[s] ? ed.row[s] : ed.sel_row;
+    *c0 = ed.sel_col < ed.col[s] ? ed.sel_col : ed.col[s];
+    *c1 = ed.sel_col < ed.col[s] ? ed.col[s] : ed.sel_col;
+}
+static int in_sel(int row, int col) {
+    if (!sel_live()) return 0;
+    int r0, r1, c0, c1;
+    sel_rect(&r0, &r1, &c0, &c1);
+    return row >= r0 && row <= r1 && col >= c0 && col <= c1;
+}
+static void sel_start(void) {
+    int s = ed.screen;
+    if (!sel_ok(s)) { message(1, "no block selection on the %s screen", SCR_NAME[s]); return; }
+    ed.sel = 1; ed.sel_screen = s; ed.sel_item = ed.item[s];
+    ed.sel_row = ed.row[s]; ed.sel_col = ed.col[s];
+    message(0, "selecting: move to extend, ^C copy, ^X cut, Del clear, +/- transpose, Esc cancel");
+}
+static void sel_all(void) {
+    int s = ed.screen;
+    if (!sel_ok(s)) { message(1, "no block selection on the %s screen", SCR_NAME[s]); return; }
+    int last = screen_rows(s) - 1;
+    if (s == SCR_SONG) {                       /* up to the last used song row */
+        last = 0;
+        for (int r = 0; r < GBT_SONG_ROWS; r++)
+            for (int ch = 0; ch < GBT_CHANNELS; ch++) if (song.song[r][ch] != GBT_NONE) last = r;
+    }
+    ed.sel = 1; ed.sel_screen = s; ed.sel_item = ed.item[s];
+    ed.sel_row = 0; ed.sel_col = 0;
+    ed.row[s] = last; ed.col[s] = screen_cols(s) - 1;
+    message(0, "selected all");
+}
+
+static int cell_empty(const Cell *c) {
+    int v = cell_get(c);
+    if (c->owner && !*c->owner) return 1;
+    return (c->type == C_HEX && c->none_ok && v == GBT_NONE) ||
+           (c->type == C_NOTE && !v) || (c->type == C_CMD && !v);
+}
+static void cell_clear(const Cell *c) {
+    switch (c->type) {
+    case C_HEX:  cell_set(c, c->none_ok ? GBT_NONE : 0); break;
+    case C_NOTE: cell_set(c, 0); break;
+    case C_CMD:  cell_set(c, 0); if (c->param) *c->param = 0; break;
+    }
+}
+/* step a value by d (+-1, +-16; notes: +-1, +-12). Empty cells stay empty. */
+static void cell_step(const Cell *c, int d) {
+    if (cell_empty(c)) return;
+    int v = cell_get(c);
+    if (c->type == C_NOTE) {
+        v += d == 16 ? 12 : d == -16 ? -12 : d;
+        if (v >= 12 && v <= 127) cell_set(c, v);
+    } else if (c->type == C_HEX) {
+        if (c->wrap) v = (v + d) & 0xFF;
+        else { v += d; v = v < 0 ? 0 : v > c->max ? c->max : v; }
+        cell_set(c, v);
+    }
+}
+
+static void block_copy(int cut) {
+    int r0, r1, c0, c1, s = ed.screen;
+    sel_rect(&r0, &r1, &c0, &c1);
+    block.rows = r1 - r0 + 1; block.cols = c1 - c0 + 1;
+    for (int r = 0; r < block.rows; r++)
+        for (int k = 0; k < block.cols; k++) {
+            Cell cl = get_cell(s, r0 + r, c0 + k);
+            BlockCell *b = &block.cell[r * block.cols + k];
+            b->type = cl.type; b->max = cl.max; b->none_ok = cl.none_ok; b->wrap = cl.wrap;
+            b->nib = cl.nib != 0; b->val = cell_get(&cl);
+            if (cut) cell_clear(&cl);
+        }
+    ed.last_clip = CLIP_BLOCK;
+    ed.sel = 0;
+    message(0, "%s %dx%d block", cut ? "cut" : "copied", block.rows, block.cols);
+}
+
+static void block_paste(void) {
+    int s = ed.screen, n = 0;
+    if (!sel_ok(s)) { message(1, "can't paste a block on the %s screen", SCR_NAME[s]); return; }
+    for (int r = 0; r < block.rows; r++)
+        for (int k = 0; k < block.cols; k++) {
+            int tr = ed.row[s] + r, tc = ed.col[s] + k;
+            if (tr >= screen_rows(s) || tc >= screen_cols(s)) continue;
+            Cell cl = get_cell(s, tr, tc);
+            const BlockCell *b = &block.cell[r * block.cols + k];
+            if (cl.type != b->type || cl.max != b->max || cl.none_ok != b->none_ok ||
+                cl.wrap != b->wrap || (cl.nib != 0) != b->nib) continue;   /* other kind of cell */
+            cell_set(&cl, b->val);
+            if (cl.type == C_CMD && !b->val && cl.param) *cl.param = 0;
+            n++;
+        }
+    ed.sel = 0;
+    if (n) message(0, "pasted %dx%d block", block.rows, block.cols);
+    else message(1, "the block doesn't fit here (different kind of cells)");
+}
+
+/* +/- on a selection: transpose its notes; with no notes, step the values */
+static void block_step(int d) {
+    int r0, r1, c0, c1, s = ed.screen, notes = 0;
+    sel_rect(&r0, &r1, &c0, &c1);
+    for (int r = r0; r <= r1; r++)
+        for (int k = c0; k <= c1; k++) { Cell cl = get_cell(s, r, k); if (cl.type == C_NOTE) notes = 1; }
+    for (int r = r0; r <= r1; r++)
+        for (int k = c0; k <= c1; k++) {
+            Cell cl = get_cell(s, r, k);
+            if (notes && cl.type != C_NOTE) continue;
+            if (cl.type == C_CMD) continue;
+            cell_step(&cl, d);
+        }
+    message(0, notes ? "transposed" : "values changed");
+}
+
+static void block_clear(void) {
+    int r0, r1, c0, c1, s = ed.screen;
+    sel_rect(&r0, &r1, &c0, &c1);
+    for (int r = r0; r <= r1; r++)
+        for (int k = c0; k <= c1; k++) { Cell cl = get_cell(s, r, k); cell_clear(&cl); }
+    ed.sel = 0;
+    message(0, "cleared block");
+}
+
+/* keys while a selection is active; returns 1 if used */
+static int sel_key(int k) {
+    int d = 0;
+    switch (k) {
+    case K_ESC: case CTRL('B'): ed.sel = 0; message(0, "selection cancelled"); return 1;
+    case CTRL('C'): block_copy(0); return 1;
+    case CTRL('X'): block_copy(1); return 1;
+    case K_DEL: case K_BKSP: block_clear(); return 1;
+    case '+': case K_S_RIGHT: d = 1; break;
+    case '-': case K_S_LEFT:  d = -1; break;
+    case K_S_UP:   d = 16; break;
+    case K_S_DOWN: d = -16; break;
+    case K_UP: case K_DOWN:
+        if (ed.screen != SCR_WAVE) return 0;            /* wave: Up/Down change samples */
+        d = k == K_UP ? 1 : -1;
+        break;
+    default: return 0;
+    }
+    block_step(d);
+    return 1;
+}
+
 static void copy_paste(int paste) {
     int s = ed.screen;
+    if (paste && ed.last_clip == CLIP_BLOCK) { block_paste(); return; }
+    if (!paste) ed.last_clip = CLIP_ITEM;
     if (s == SCR_SONG) {
         uint8_t *row = song.song[ed.row[s]];
         if (!paste) { memcpy(ed.clip, row, 4); ed.clip_kind = s; ed.clip_len = 4; message(0, "copied song row"); }
@@ -871,6 +1037,11 @@ static void handle_key(int k) {
     if (ed.help) { ed.help = 0; return; }
     if (ed.prompt) { prompt_key(k); return; }
     if (k != CTRL('Q')) ed.quit_armed = 0;
+    if (ed.sel && !sel_live()) ed.sel = 0;             /* left the screen/item */
+    if (ed.sel && sel_key(k)) return;
+    if (k == CTRL('B')) { sel_start(); return; }
+    if (k == CTRL('A')) { sel_all(); return; }
+    if (k == CTRL('X')) { message(1, "select a block first (Ctrl-B)"); return; }
 
     int s = ed.screen;
     Cell c = get_cell(s, ed.row[s], ed.col[s]);
@@ -975,7 +1146,7 @@ static void draw_cell(int x, int y, int row, int col, int dim_empty) {
     if (dim_empty == 2) strcpy(buf, "--");          /* parameter of an empty command */
     int empty = (c.type == C_HEX && c.none_ok && cell_get(&c) == GBT_NONE) ||
                 (c.type == C_NOTE && !cell_get(&c)) || (c.type == C_CMD && !cell_get(&c));
-    put(x, y, is_cursor(row, col) ? A_CUR : (empty && dim_empty) ? A_DIM : A_NORM, buf);
+    put(x, y, is_cursor(row, col) ? A_CUR : in_sel(row, col) ? A_SEL : (empty && dim_empty) ? A_DIM : A_NORM, buf);
 }
 
 /* play marker for a row of the current chain/phrase/song */
@@ -1081,7 +1252,7 @@ static void draw_wave(int top) {
         for (int i = 0; i < 32; i++) {
             int v = (song.waves[w][i >> 1] >> ((i & 1) ? 0 : 4)) & 15;
             int cur = ed.col[SCR_WAVE] == i;
-            if (v >= lvl) put_ch(3 + i, y, 0x2588, cur ? A_PLAY : A_BAR);
+            if (v >= lvl) put_ch(3 + i, y, 0x2588, cur ? A_PLAY : in_sel(0, i) ? A_MSG : A_BAR);
             else if (cur) put_ch(3 + i, y, 0x00B7, A_DIM);
         }
     }
@@ -1173,6 +1344,8 @@ static void draw_help(void) {
         "z s x d c v g b h n j m ,  /  q 2 w 3 e r 5 t 6 y 7 u i   notes (phrase)",
         "F7 F8 or Ctrl-Up/Down  octave                letters in CMD column: command",
         "Ctrl-N new item in cell   Ctrl-K clone it    Ctrl-C / Ctrl-V  copy / paste item",
+        "Ctrl-B select block (move to extend), Ctrl-A select all: then Ctrl-C copy,",
+        "  Ctrl-X cut, Del clear, +/- Shift-Up/Down transpose, Esc cancel; Ctrl-V pastes",
         "Ctrl-Z undo   Ctrl-Y redo",
         "",
         "Space    play from song cursor row / stop     F1-F4  mute PU1 PU2 WAV NOI",

@@ -47,10 +47,18 @@ for every key; the essentials:
 | `<` `>` or `Ctrl`+left/right | previous / next chain, phrase, instrument... |
 | `Ctrl-N`, `Ctrl-K` | new item / clone item in the cell |
 | `Ctrl-C`, `Ctrl-V` | copy / paste the whole item (or song row) |
+| `Ctrl-B`, `Ctrl-A` | start a block selection (arrows extend it) / select all |
+| with a selection | `Ctrl-C` copy, `Ctrl-X` cut, `Del` clear, `+` `-` `Shift`+Up/Down transpose, `Esc` cancel |
 | `Ctrl-Z`, `Ctrl-Y` | undo / redo |
 | `Space` | play from the song cursor row / stop |
 | `F1`-`F4`, `F5`, `F6` | mute a channel, live mode, stop |
 | `Ctrl-S`, `Ctrl-W`, `Ctrl-O`, `Ctrl-E`, `Ctrl-Q` | save, save as, open, export .wav, quit |
+
+Block selection works on the SONG, CHAIN, PHRASE, TABLE, GROOVE and WAVE
+screens. `Ctrl-V` pastes the last thing copied: a block lands at the cursor
+and only fills cells of the same kind (notes onto notes, chains onto
+chains...). Transposing a block changes its notes, or its values when it has
+no notes; empty cells stay empty.
 
 In live mode (`F5`), `Space` queues the cursor's song row on that channel and
 `Ctrl-Space` queues the whole row; channels switch at the end of their
