@@ -617,7 +617,18 @@ static double export_one(const char *path, unsigned mask) {
     return (double)n / RATE;
 }
 
+/* Ctrl-E: .vgm / .gbs by extension, otherwise .wav */
 static void export_wav(const char *path) {
+    size_t n = strlen(path);
+    int vgm = n > 4 && !strcmp(path + n - 4, ".vgm"), gbs = n > 4 && !strcmp(path + n - 4, ".gbs");
+    if (vgm || gbs) {
+        const char *base = strrchr(ed.path, '/');
+        const char *title = ed.path[0] ? (base ? base + 1 : ed.path) : "s8 song";
+        if ((vgm ? gbt_export_vgm : gbt_export_gbs)(&song, path, title)) { message(1, "cannot write %s", path); return; }
+        message(gbt_song_uses_kits(&song), gbt_song_uses_kits(&song)
+                ? "exported %s (drum kits can't be exported faithfully)" : "exported %s", path);
+        return;
+    }
     double sec = export_one(path, 0xF);
     if (sec >= 0) message(0, "exported %s (%.1f s)", path, sec);
 }
@@ -1143,7 +1154,7 @@ static void handle_key(int k) {
         break;
     case CTRL('W'): start_prompt(P_SAVE, "save as: ", ed.path[0] ? ed.path : "song.s8"); break;
     case CTRL('O'): start_prompt(P_OPEN, "open: ", ed.path); break;
-    case CTRL('E'): start_prompt(P_EXPORT, "export .wav: ", "song.wav"); break;
+    case CTRL('E'): start_prompt(P_EXPORT, "export (.wav, .vgm or .gbs): ", "song.wav"); break;
     case CTRL('T'): start_prompt(P_STEMS, "export stems, base name: ", "song.wav"); break;
     case CTRL('Z'): undo(0); break;
     case CTRL('Y'): undo(1); break;
@@ -1400,12 +1411,11 @@ static void draw_help(void) {
         "Ctrl-B select block (move to extend), Ctrl-A select all: then Ctrl-C copy,",
         "  Ctrl-X cut, Del clear, +/- Shift-Up/Down transpose, Esc cancel; Ctrl-V pastes",
         "Ctrl-Z undo   Ctrl-Y redo",
-        "",
         "Space    play from song row; in CHAIN/PHRASE loop it / stop   F1-F4 mute",
         "F5       live mode: Space queues the cursor row on a channel, Ctrl-Space on all",
         "F6       stop          F9 or Ctrl-F  follow playback with the cursor",
-        "",
-        "Ctrl-S save  Ctrl-W save as  Ctrl-O open  Ctrl-E export .wav  Ctrl-T stems  Ctrl-Q quit",
+        "Ctrl-S save  Ctrl-W save as  Ctrl-O open  Ctrl-Q quit  Ctrl-T export stems",
+        "Ctrl-E export: the name picks the format (.wav, .vgm or .gbs)",
         "WAVE: Up/Down change sample, s t w q = sine triangle saw square",
         "KIT: Enter load .wav, n name, p preview, Del remove, b built-in, x clear kit",
     };

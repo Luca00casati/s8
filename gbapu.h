@@ -65,6 +65,10 @@ struct GbApu {
     int sample_rate;
     GbWaveHook wave_hook;            /* optional, see above                    */
     void *hook_user;
+    /* optional: called for every register / wave RAM write, with the clock
+       it happens at (for logging, e.g. VGM or GBS export) */
+    void (*write_hook)(void *user, uint64_t clock, uint16_t addr, uint8_t value);
+    void *write_user;
 };
 
 /* Power on with sensible defaults (NR50=0x77, NR51=0xFF). */
@@ -85,6 +89,9 @@ void    gb_apu_set_model(GbApu *apu, int model);
  * Pan Docs (0.998943 per clock, a much stronger cut). gb_apu_set_model sets
  * it too; call this after it to mix and match. */
 void    gb_apu_set_output_filter(GbApu *apu, int model);
+/* Write wave RAM directly, even while channel 3 plays (a sound driver's
+ * shortcut; on a DMG the CPU couldn't). Reported to write_hook. */
+void    gb_apu_poke_wave(GbApu *apu, int index, uint8_t value);
 
 #ifdef __cplusplus
 }

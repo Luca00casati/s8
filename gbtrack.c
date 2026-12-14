@@ -457,7 +457,7 @@ static void update_pan(GbtPlayer *p) {
    CPU can't reach wave RAM while channel 3 plays (a real driver would
    stop the channel, which clicks). */
 static void load_wave(GbtPlayer *p, int idx) {
-    memcpy(p->apu.wave, p->song->waves[idx & 255], 16);
+    for (int i = 0; i < 16; i++) gb_apu_poke_wave(&p->apu, i, p->song->waves[idx & 255][i]);
 }
 
 static void load_instr(GbtPlayer *p, int ch, int i) {
@@ -553,6 +553,8 @@ static void kit_stream(void *user, GbApu *apu) {
         uint8_t *bp = &apu->wave[i >> 1];
         *bp = (i & 1) ? (uint8_t)((*bp & 0xF0) | smp) : (uint8_t)((*bp & 0x0F) | smp << 4);
     }
+    if (apu->write_hook)                         /* report the new wave to a logger */
+        for (int i = 0; i < 16; i++) apu->write_hook(apu->write_user, apu->clock, (uint16_t)(0xFF30 + i), apu->wave[i]);
     if (v->kit_grit && !v->kit_done) {
         /* what a DMG driver does: DAC off, rewrite, DAC on, retrigger. The
            retrigger replays the stale sample instead of sample 0 and adds
@@ -855,11 +857,21 @@ static void voice_update(GbtPlayer *p, int ch) {
 
 /* ================= public API ================= */
 void gbt_init(GbtPlayer *p, const GbtSong *song, int sample_rate) {
+    gbt_init_logged(p, song, sample_rate, NULL, NULL);
+}
+
+void gbt_init_logged(GbtPlayer *p, const GbtSong *song, int sample_rate,
+                     void (*hook)(void *, uint64_t, uint16_t, uint8_t), void *user) {
     memset(p, 0, sizeof *p);
     p->song = song;
     p->tempo = song->tempo;
     p->nr51 = -1;
     gb_apu_init(&p->apu, sample_rate);
+    if (hook) {                                  /* log from a known state: replay power-on */
+        p->apu.write_hook = hook;
+        p->apu.write_user = user;
+        wr(p, 0xFF26, 0x80); wr(p, 0xFF24, 0x77); wr(p, 0xFF25, 0xFF);
+    }
     p->apu.wave_hook = kit_stream;
     p->apu.hook_user = p;
     build_noise_map(p);

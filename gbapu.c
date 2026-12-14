@@ -201,6 +201,7 @@ static void power_off(GbApu *a) {
 
 void gb_apu_write(GbApu *a, uint16_t addr, uint8_t v) {
     if (addr < 0xFF10 || addr > 0xFF3F) return;
+    if (a->write_hook) a->write_hook(a->write_user, a->clock, addr, v);
     if (addr >= 0xFF30) {
         GbChannel *w = &a->ch[2];
         if (w->enabled) {          /* playing: only the byte being read, and on DMG only then */
@@ -418,6 +419,11 @@ void gb_apu_set_model(GbApu *a, int model) {
 }
 
 void gb_apu_set_output_filter(GbApu *a, int model) { set_filter_for(a, model); }
+
+void gb_apu_poke_wave(GbApu *a, int i, uint8_t v) {
+    a->wave[i & 15] = v;
+    if (a->write_hook) a->write_hook(a->write_user, a->clock, (uint16_t)(0xFF30 + (i & 15)), v);
+}
 
 void gb_apu_init(GbApu *a, int sample_rate) {
     memset(a, 0, sizeof *a);

@@ -108,7 +108,11 @@ static uint32_t step(VgmPlayer *v) {
             if (left < 3) goto end;
             uint8_t reg = d[v->pos + 1], val = d[v->pos + 2];
             v->pos += 3;
-            if (!(reg & 0x80) && reg <= 0x2F) gb_apu_write(&v->apu, (uint16_t)(0xFF10 + reg), val);
+            /* a log records what reached the chip: wave RAM writes apply even
+               while channel 3 plays (as in other VGM players) */
+            if (reg & 0x80) continue;                /* second chip: not played */
+            if (reg >= 0x20 && reg <= 0x2F) gb_apu_poke_wave(&v->apu, reg - 0x20, val);
+            else if (reg <= 0x1F) gb_apu_write(&v->apu, (uint16_t)(0xFF10 + reg), val);
             continue;
         }
         case 0x67: {                                 /* data block: 67 66 tt ssssssss */

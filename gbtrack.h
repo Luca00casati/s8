@@ -236,6 +236,10 @@ enum { GBT_SOLO_NONE, GBT_SOLO_CHAIN, GBT_SOLO_PHRASE };
 #define GBT_LIVE_STOP (-2)              /* stop the channel at chain end    */
 
 void gbt_init(GbtPlayer *p, const GbtSong *song, int sample_rate);
+/* Same, reporting every sound register / wave RAM write (with its clock)
+ * to `hook` from power-on on; used by the exporters. */
+void gbt_init_logged(GbtPlayer *p, const GbtSong *song, int sample_rate,
+                     void (*hook)(void *user, uint64_t clock, uint16_t addr, uint8_t value), void *user);
 void gbt_set_model(GbtPlayer *p, int model);      /* GB_MODEL_DMG / _CGB  */
 void gbt_seed(GbtPlayer *p, uint32_t seed);       /* random seed for Z    */
 /* Live mode on/off. While on, channels loop their song row. */
@@ -275,6 +279,15 @@ int  gbt_render_song(const GbtSong *s, int rate, int model, int loops,
                      unsigned channel_mask, int16_t **pcm);
 /* Write interleaved stereo int16 as a .wav file. Returns 0 or -1. */
 int  gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate);
+
+/* ---------------- export (gbtexport.c) ---------------- */
+/* The song played once through, looping back to the start, as a .vgm
+ * register log or as a .gbs (a small Game Boy sound driver plus the
+ * writes, at 512 Hz: plays in GBS players and on hardware). Returns 0/-1.
+ * Drum kits can't be exported faithfully (see gbt_song_uses_kits). */
+int  gbt_export_vgm(const GbtSong *s, const char *path, const char *title);
+int  gbt_export_gbs(const GbtSong *s, const char *path, const char *title);
+int  gbt_song_uses_kits(const GbtSong *s);
 
 #ifdef __cplusplus
 }

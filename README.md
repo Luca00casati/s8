@@ -84,6 +84,26 @@ drums (`b`).
 The UI and audio threads never share a lock: edits travel to the audio
 thread as small patches through a lock-free queue (`s8audio.c`).
 
+## Exporting songs (`.vgm`, `.gbs`)
+
+`./song --vgm` / `--gbs`, or `Ctrl-E` in the editor with a `.vgm` / `.gbs`
+name, export a song played once through and looping back to the start.
+
+- **VGM** is the sound register log at 44.1 kHz timing.
+- **GBS** is a real Game Boy program: a ~130-byte sound driver (hand-assembled
+  SM83 machine code, `gbtexport.c`) replays the register writes from ROM on a
+  512 Hz timer interrupt, switching banks for long songs. It plays in GBS
+  players, e.g. libgme, and could run on hardware via a GBS-to-ROM tool.
+  On a DMG the CPU can't write wave RAM while channel 3 plays, so wave
+  changes are wrapped as real drivers do it (DAC off, write, DAC on,
+  retrigger); timing is quantised to 512 Hz.
+- **Drum kits** stream samples ~358 times a second in step with the wave
+  channel; that can't be reproduced by these formats, so songs with kits
+  export with a warning and the kits sound wrong.
+
+Checked against the tracker's own output and libgme: the exported GBS plays
+the same in libgme as in `./gbs` (timing identical, level within 3%).
+
 ## Game Boy music files (`./gbs`)
 
 ```sh
@@ -157,6 +177,8 @@ libraries:
 ./song --save-demo demo.s8     # write the demo as an editable .s8 file
 ./song demo.s8 out.wav         # render a .s8 file (--cgb, --loops N)
 ./song --stems demo.s8 out.wav # also out_pu1/pu2/wav/noi.wav, one per channel
+./song demo.s8 --vgm out.vgm   # export a .vgm register log
+./song demo.s8 --gbs out.gbs   # export a .gbs: plays in any GBS player
 ./play demo.s8                 # just play, with jamming (--cgb, --seconds N)
 ```
 

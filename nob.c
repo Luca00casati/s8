@@ -19,7 +19,7 @@
 
 /* The sound library: no dependencies, not even libm. */
 static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", "gbcpu.c", "gbsys.c", "m3u.c",
-                                 "inflate.c", "vgm.c" };
+                                 "inflate.c", "vgm.c", "gbtexport.c" };
 static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "m3u.h", "inflate.h", "vgm.h" };
 /* Every object is rebuilt when any of these change (simple and safe). */
 static const char *ALL_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "m3u.h", "inflate.h", "vgm.h",

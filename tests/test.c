@@ -549,6 +549,49 @@ static void test_vgm(void) {
     CHECK(vgm_load(&vgm, file, n, RATE) != 0, "vgm without a Game Boy chip is rejected");
 }
 
+static uint8_t *slurp(const char *path, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long s = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *d = malloc((size_t)s);
+    *n = d && fread(d, 1, (size_t)s, f) == (size_t)s ? (size_t)s : 0;
+    fclose(f);
+    return d;
+}
+
+static void test_export(void) {
+    gbt_song_init(&song);
+    song.tempo = 120;
+    song.instr[0].envelope = 0xF0;
+    gbt_phrase(&song, 0, "A-4 00 ---");
+    gbt_chain(&song, 0, "00 00");
+    gbt_song_rows(&song, 0, "00 -- -- --");
+    CHECK(!gbt_song_uses_kits(&song), "plain song uses no kits");
+    const char *vp = "tests_tmp.vgm", *gp = "tests_tmp.gbs";
+    CHECK(gbt_export_vgm(&song, vp, "export test") == 0 && gbt_export_gbs(&song, gp, "export test") == 0, "export vgm + gbs");
+    size_t n;
+    uint8_t *d = slurp(vp, &n);
+    CHECK(d && vgm_load(&vgm, d, n, RATE) == 0 && !strcmp(vgm.title, "export test"), "exported vgm loads, with its title");
+    vgm_render(&vgm, buf, RATE);
+    double f = measure_freq(buf + 2 * 4410, RATE - 4410);
+    CHECK(f > 439.5 && f < 440.5, "exported vgm plays A-4 (%.2f Hz)", f);
+    vgm_free(&vgm); free(d);
+    d = slurp(gp, &n);
+    gb_sys_free(&gsys);
+    memset(&gsys, 0, sizeof gsys);                        /* a DMG, whatever earlier tests set */
+    CHECK(d && gb_sys_load_gbs(&gsys, d, n, RATE) == 0 && !strcmp(gsys.gbs.title, "export test"), "exported gbs loads");
+    gb_sys_run(&gsys, buf, RATE);                         /* the driver runs on the CPU */
+    f = measure_freq(buf + 2 * 4410, RATE - 4410);
+    CHECK(f > 439.5 && f < 440.5, "exported gbs plays A-4 on the emulated CPU (%.2f Hz)", f);
+    for (int i = 0; i < 12; i++) gb_sys_run(&gsys, buf, RATE);    /* well past the loop point */
+    f = measure_freq(buf + 2 * 4410, RATE - 4410);
+    CHECK(f > 439.5 && f < 440.5, "exported gbs still plays after looping (%.2f Hz)", f);
+    gb_sys_free(&gsys); free(d);
+    remove(vp); remove(gp);
+    demo_song(&song);
+    CHECK(gbt_song_uses_kits(&song), "the demo's kit section is detected");
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -628,7 +671,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";

@@ -4,6 +4,8 @@
  *   ./song my.s8 [out.wav]          render a .s8 song file
  *   ./song --stems my.s8 out.wav    also write out_pu1.wav ... out_noi.wav
  *   ./song -o out.wav               choose the output file (any form)
+ *   ./song my.s8 --vgm out.vgm      export a .vgm register log
+ *   ./song my.s8 --gbs out.gbs      export a .gbs (plays in GBS players / on hardware)
  *   ./song --save-demo demo.s8      write the built-in demo as a .s8 file
  *   options: --cgb (Game Boy Color sound), --loops N (default 2)
  */
@@ -18,6 +20,7 @@ static GbtSong song;
 
 static int usage(void) {
     fprintf(stderr, "usage: song [--cgb] [--loops N] [--stems] [-o out.wav] [song.s8 [out.wav]]\n"
+                    "       song [song.s8] --vgm out.vgm | --gbs out.gbs\n"
                     "       song --save-demo out.s8\n");
     return 2;
 }
@@ -34,7 +37,7 @@ static int render(const char *path, int model, int loops, unsigned mask) {
 }
 
 int main(int argc, char **argv) {
-    const char *in = NULL, *out = "song.wav";
+    const char *in = NULL, *out = "song.wav", *vgm = NULL, *gbs = NULL;
     int cgb = 0, loops = 2, stems = 0, nfiles = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--save-demo")) {
@@ -48,6 +51,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--stems")) stems = 1;
         else if (!strcmp(argv[i], "--loops") && i + 1 < argc) loops = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
+        else if (!strcmp(argv[i], "--vgm") && i + 1 < argc) vgm = argv[++i];
+        else if (!strcmp(argv[i], "--gbs") && i + 1 < argc) gbs = argv[++i];
         else if (argv[i][0] == '-') return usage();
         else if (nfiles == 0) { in = argv[i]; nfiles++; }
         else if (nfiles == 1) { out = argv[i]; nfiles++; }
@@ -60,6 +65,14 @@ int main(int argc, char **argv) {
         if (gbt_song_load(&song, in, err, sizeof err)) { fprintf(stderr, "%s: %s\n", in, err); return 1; }
     } else demo_song(&song);
 
+    if (vgm || gbs) {
+        const char *title = in ? in : "s8 demo";
+        if (gbt_song_uses_kits(&song))
+            fprintf(stderr, "warning: drum kits can't be exported faithfully (they stream samples)\n");
+        if (vgm) { if (gbt_export_vgm(&song, vgm, title)) { perror(vgm); return 1; } printf("wrote %s\n", vgm); }
+        if (gbs) { if (gbt_export_gbs(&song, gbs, title)) { perror(gbs); return 1; } printf("wrote %s\n", gbs); }
+        return 0;
+    }
     int model = cgb ? GB_MODEL_CGB : GB_MODEL_DMG;
     if (render(out, model, loops, 0xF)) return 1;
     if (stems) {
