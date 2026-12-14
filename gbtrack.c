@@ -239,10 +239,52 @@ static double resample_at(const int16_t *x, int n, double step, int i) {
     return sum / (j1 - j);
 }
 
+void gbt_kit_compact(GbtSong *s, int kit) {
+    if (kit < 0 || kit >= GBT_NUM_KITS) return;
+    GbtKit *k = &s->kits[kit];
+    static uint8_t tmp[GBT_KIT_SAMPLES / 2];
+    int used = 0;
+    memset(tmp, 0, sizeof tmp);
+    for (int sl = 0; sl < GBT_KIT_SLOTS; sl++) {
+        if (!k->length[sl]) { k->start[sl] = 0; continue; }
+        for (int i = 0; i < k->length[sl]; i++) {
+            int v = kit_nibble(k, k->start[sl] + i), at = used + i;
+            tmp[at >> 1] |= (uint8_t)((at & 1) ? v : v << 4);
+        }
+        k->start[sl] = (uint16_t)used;
+        used += k->length[sl];
+    }
+    memcpy(k->data, tmp, sizeof tmp);
+    k->used = (uint16_t)used;
+}
+
+void gbt_kit_remove(GbtSong *s, int kit, int slot) {
+    if (kit < 0 || kit >= GBT_NUM_KITS || slot < 0 || slot >= GBT_KIT_SLOTS) return;
+    s->kits[kit].length[slot] = 0;
+    s->kits[kit].start[slot] = 0;
+    memset(s->kits[kit].name[slot], 0, 4);
+    gbt_kit_compact(s, kit);
+}
+
+void gbt_kit_name(GbtSong *s, int kit, int slot, const char *name) {
+    if (kit < 0 || kit >= GBT_NUM_KITS || slot < 0 || slot >= GBT_KIT_SLOTS) return;
+    char *n = s->kits[kit].name[slot];
+    memset(n, 0, 4);
+    for (int i = 0, j = 0; name && name[i] && j < 3; i++) {
+        char c = name[i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (c > ' ' && c < 127 && c != '#') n[j++] = c;
+    }
+}
+
 int gbt_kit_sample(GbtSong *s, int kit, int slot, const int16_t *pcm, int len, int rate) {
     if (kit < 0 || kit >= GBT_NUM_KITS || slot < 0 || slot >= GBT_KIT_SLOTS ||
         !pcm || len <= 0 || rate <= 0) return -1;
     GbtKit *k = &s->kits[kit];
+    if (k->length[slot]) {                        /* replacing: reclaim old space */
+        k->length[slot] = 0;
+        gbt_kit_compact(s, kit);
+    }
     double step = (double)rate / GBT_KIT_RATE;
     int n = (int)(len / step);
     if (n < 1) n = 1;
@@ -304,6 +346,15 @@ int gbt_kit_load_wav(GbtSong *s, int kit, int slot, const char *path) {
                     mono[i] = (int16_t)(sum / chans);
                 }
                 ret = gbt_kit_sample(s, kit, slot, mono, frames, rate);
+                if (!ret) {                          /* name after the file */
+                    const char *base = strrchr(path, '/');
+                    char nm[4] = {0};
+                    int j = 0;
+                    for (const char *q = base ? base + 1 : path; *q && *q != '.' && j < 3; q++)
+                        if ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))
+                            nm[j++] = *q;
+                    gbt_kit_name(s, kit, slot, nm);
+                }
                 free(mono);
             }
             break;
@@ -375,9 +426,11 @@ static int synth_drum(int16_t *out, int kind) {
 void gbt_kit_builtin(GbtSong *s, int kit) {
     static int16_t tmp[GBT_KIT_RATE / 2];
     drum_rng = 0x12345678u;                 /* same drums on every call */
+    static const char *const NAMES[GBT_KIT_BUILTIN_COUNT] = {
+        "KIK", "SNR", "CHH", "OHH", "CLP", "TML", "TMH", "RIM" };
     for (int d = 0; d < GBT_KIT_BUILTIN_COUNT; d++) {
         int n = synth_drum(tmp, d);
-        gbt_kit_sample(s, kit, d, tmp, n, GBT_KIT_RATE);
+        if (!gbt_kit_sample(s, kit, d, tmp, n, GBT_KIT_RATE)) gbt_kit_name(s, kit, d, NAMES[d]);
     }
 }
 
@@ -674,12 +727,18 @@ static int next_groove(GbtPlayer *p, GbtVoice *v) {
     return t ? t : 6;
 }
 
+static int voice_chain(const GbtPlayer *p, const GbtVoice *v, int ch) {
+    return v->solo == GBT_SOLO_CHAIN ? v->solo_id : p->song->song[v->song_row][ch];
+}
+
 static void next_chain_row(GbtPlayer *p, int ch) {
     const GbtSong *s = p->song;
     GbtVoice *v = &p->v[ch];
-    const GbtChain *c = &s->chains[s->song[v->song_row][ch]];
+    if (v->solo == GBT_SOLO_PHRASE) { v->loops++; return; }     /* loop the phrase */
+    const GbtChain *c = &s->chains[voice_chain(p, v, ch)];
     if (++v->chain_row < GBT_ROWS && c->phrase[v->chain_row] != GBT_NONE) return;
     v->chain_row = 0;
+    if (v->solo == GBT_SOLO_CHAIN) { v->loops++; return; }      /* loop the chain */
     if (p->live) {                                  /* loop row or switch */
         if (v->queued == GBT_LIVE_STOP) v->active = 0;
         else if (v->queued >= 0) {
@@ -701,11 +760,14 @@ static void next_chain_row(GbtPlayer *p, int ch) {
 static void do_step(GbtPlayer *p, int ch) {
     const GbtSong *s = p->song;
     GbtVoice *v = &p->v[ch];
-    const GbtChain *c = &s->chains[s->song[v->song_row][ch]];
-    int ph = c->phrase[v->chain_row];
+    int chain = voice_chain(p, v, ch);
+    const GbtChain *c = &s->chains[chain < GBT_NUM_CHAINS ? chain : 0];
+    int ph = v->solo == GBT_SOLO_PHRASE ? v->solo_id : c->phrase[v->chain_row];
     v->pos_song_row = v->song_row; v->pos_chain_row = v->chain_row;
     v->pos_phrase_row = v->phrase_row; v->pos_valid = 1;
-    v->transpose = ch == GBT_NOI ? 0 : c->transpose[v->chain_row];
+    v->pos_chain = v->solo == GBT_SOLO_PHRASE ? GBT_NONE : chain;
+    v->pos_phrase = ph;
+    v->transpose = (ch == GBT_NOI || v->solo == GBT_SOLO_PHRASE) ? 0 : c->transpose[v->chain_row];
     v->hop = 0;
     if (v->table_step) v->table_go = 1;
     if (ph < GBT_NUM_PHRASES) {
@@ -822,6 +884,7 @@ void gbt_play(GbtPlayer *p, int row) {
         v->song_row = row; v->chain_row = 0; v->phrase_row = 0;
         v->ticks_left = 0; v->groove = 0; v->groove_pos = 0;
         v->loops = 0; v->hop = 0; v->delay = 0; v->queued = GBT_LIVE_NONE; v->pos_valid = 0;
+        v->solo = GBT_SOLO_NONE;
     }
     p->tempo = p->song->tempo;
     p->tick_samples_left = 0;
@@ -850,6 +913,19 @@ void gbt_live_queue(GbtPlayer *p, int ch, int row) {
     p->v[ch].queued = row == GBT_LIVE_STOP ? GBT_LIVE_STOP
                     : clampi(row, 0, GBT_SONG_ROWS - 1);
 }
+
+static void play_solo(GbtPlayer *p, int ch, int kind, int id) {
+    gbt_play(p, 0);
+    p->live = 0;
+    for (int c = 0; c < GBT_CHANNELS; c++) p->v[c].active = 0;
+    if (ch < 0 || ch >= GBT_CHANNELS) return;
+    GbtVoice *v = &p->v[ch];
+    v->solo = kind; v->solo_id = id;
+    v->active = kind == GBT_SOLO_CHAIN ? id < GBT_NUM_CHAINS && p->song->chains[id].phrase[0] != GBT_NONE
+                                       : id < GBT_NUM_PHRASES;
+}
+void gbt_play_chain(GbtPlayer *p, int ch, int chain)   { play_solo(p, ch, GBT_SOLO_CHAIN, chain); }
+void gbt_play_phrase(GbtPlayer *p, int ch, int phrase) { play_solo(p, ch, GBT_SOLO_PHRASE, phrase); }
 
 void gbt_stop(GbtPlayer *p) {
     p->playing = 0;

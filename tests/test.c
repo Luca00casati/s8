@@ -232,6 +232,44 @@ static void test_live(void) {
     CHECK(player.playing && player.v[0].active && player.v[0].song_row == 1, "live: queue restarts a stopped player");
 }
 
+static void test_solo(void) {
+    gbt_song_init(&song);
+    song.instr[0].envelope = 0xF0;
+    gbt_phrase(&song, 0, "C-4 00 ---");
+    gbt_phrase(&song, 1, "E-4 00 ---");
+    gbt_chain(&song, 0, "00 00  01 00");
+    gbt_song_rows(&song, 0, "00 00 -- --  -- -- -- --");
+    gbt_init(&player, &song, RATE);
+    gbt_play_chain(&player, GBT_PU2, 0);
+    for (int i = 0; i < 3; i++) gbt_render(&player, buf, RATE * 2);   /* > 2 phrases */
+    CHECK(player.v[GBT_PU2].active && !player.v[GBT_PU1].active, "solo chain: only that channel plays");
+    CHECK(player.v[GBT_PU2].loops >= 1 && player.v[GBT_PU2].pos_chain == 0, "solo chain loops");
+    gbt_play_phrase(&player, GBT_PU1, 1);
+    gbt_render(&player, buf, RATE * 2);
+    CHECK(player.v[GBT_PU1].pos_phrase == 1 && player.v[GBT_PU1].loops >= 1 &&
+          player.v[GBT_PU1].pos_chain == GBT_NONE, "solo phrase loops phrase 01");
+    CHECK(player.v[GBT_PU1].note == 64, "solo phrase plays its note (%d)", player.v[GBT_PU1].note);
+    gbt_play(&player, 0);
+    gbt_render(&player, buf, RATE / 10);
+    CHECK(player.v[GBT_PU1].solo == GBT_SOLO_NONE && player.v[GBT_PU1].pos_chain == 0, "song play clears solo");
+}
+
+static void test_kit_edit(void) {
+    gbt_song_init(&song);
+    gbt_kit_builtin(&song, 0);
+    GbtKit *k = &song.kits[0];
+    int used = k->used, len1 = k->length[1], snare0 = (k->data[k->start[1] >> 1]);
+    CHECK(!strcmp(k->name[0], "KIK") && !strcmp(k->name[7], "RIM"), "builtin kit names");
+    gbt_kit_remove(&song, 0, 0);
+    CHECK(k->used == used - 4010 && k->length[0] == 0 && k->start[1] == 0 && k->length[1] == len1,
+          "remove compacts (used %d -> %d)", used, k->used);
+    CHECK(k->data[0] == snare0, "compaction moves sample data");
+    gbt_kit_builtin(&song, 0);                               /* refill replaces, no growth */
+    CHECK(k->used == used, "refilling slots reclaims old space (%d vs %d)", k->used, used);
+    gbt_kit_name(&song, 0, 2, "hat!x");
+    CHECK(!strcmp(k->name[2], "HAT"), "names are upper-cased, max 3 chars (%s)", k->name[2]);
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -290,7 +328,7 @@ int main(int argc, char **argv) {
     if (!write_golden) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
-        test_random_z(); test_live(); test_song_format();
+        test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB);
     const char *golden = "tests/golden.txt";

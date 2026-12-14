@@ -11,7 +11,7 @@
  *     - 18 --- ---                              # VOL is - or 0-F
  *   groove 00 06 06
  *   wave 10 0123456789ABCDEF0123456789ABCDEF    # 32 4-bit samples
- *   kit 0 00 0B2F                               # kit, slot, sample count
+ *   kit 0 00 0B2F KIK                           # kit, slot, sample count, name
  *     8899AABB...                               # 4-bit samples as hex digits
  *   chain 00                                    # rows: PHRASE TRANSPOSE
  *     00 00
@@ -116,6 +116,7 @@ int gbt_song_write(const GbtSong *s, FILE *f) {
             int len = kit->length[sl];
             if (!len) continue;
             fprintf(f, "\nkit %X %02X %04X", k, sl, len);
+            if (kit->name[sl][0]) fprintf(f, " %.3s", kit->name[sl]);
             for (int i = 0; i < len; i++) {
                 int at = kit->start[sl] + i;
                 if (i % 64 == 0) fputs("\n  ", f);
@@ -323,8 +324,9 @@ static int parse_block(Parser *ps, char **tok, int n, BodyLine *body, int nbody)
         return 0;
     }
     if (!strcmp(kw, "kit")) {
-        int k = n == 4 ? hexnum(tok[1]) : -1, sl = n == 4 ? hexnum(tok[2]) : -1;
-        int len = n == 4 ? hexnum(tok[3]) : -1;
+        int okn = n == 4 || n == 5;
+        int k = okn ? hexnum(tok[1]) : -1, sl = okn ? hexnum(tok[2]) : -1;
+        int len = okn ? hexnum(tok[3]) : -1;
         if (k < 0 || k >= GBT_NUM_KITS || sl < 0 || sl >= GBT_KIT_SLOTS || len < 1)
             return fail(ps, hl, "bad kit header");
         GbtKit *kit = &s->kits[k];
@@ -343,6 +345,7 @@ static int parse_block(Parser *ps, char **tok, int n, BodyLine *body, int nbody)
         kit->start[sl] = kit->used;
         kit->length[sl] = (uint16_t)len;
         kit->used = (uint16_t)(kit->used + len);
+        if (n == 5) gbt_kit_name(s, k, sl, tok[4]);
         return 0;
     }
     if (!strcmp(kw, "table")) {

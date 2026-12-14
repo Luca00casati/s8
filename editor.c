@@ -233,7 +233,7 @@ static const int SCR_ITEMS[SCR_COUNT] = {           /* item count per screen */
     GBT_NUM_GROOVES, GBT_NUM_WAVES, GBT_NUM_KITS, 0 };
 static const char *const CH_NAME[GBT_CHANNELS] = { "PU1", "PU2", "WAV", "NOI" };
 
-enum { P_NONE, P_OPEN, P_SAVE, P_EXPORT, P_KITWAV };
+enum { P_NONE, P_OPEN, P_SAVE, P_EXPORT, P_KITWAV, P_KITNAME };
 
 static GbtSong song;                      /* the song being edited (UI thread) */
 static GbtSong defsong;                   /* defaults, to find unused items   */
@@ -249,7 +249,7 @@ static struct {
     int channel, octave, last_instr;
     uint8_t model;
     char path[512];
-    int dirty, just_loaded, quit, quit_armed, help, no_record;
+    int dirty, just_loaded, quit, quit_armed, help, no_record, follow;
     char msg[160];
     int msg_warn;
     int prompt; char prompt_label[96]; char prompt_buf[512];
@@ -444,7 +444,7 @@ static Cell get_cell(int s, int row, int col) {
         break;
     case SCR_KIT:
         c.type = C_ACTION;
-        c.help = "Enter load .wav, p preview, Del clear, b built-in, x clear kit";
+        c.help = "Enter load .wav, n name, p preview, Del remove, b built-in, x clear kit";
         break;
     case SCR_PROJECT:
         if (row == 0) { c.type = C_DEC; c.ip = &song.tempo; c.min = 40; c.max = 400; c.label = "tempo";
@@ -680,7 +680,7 @@ static void prompt_key(int k) {
     int kind = ed.prompt;
     ed.prompt = P_NONE;
     const char *s = ed.prompt_buf;
-    if (!*s) { message(0, "cancelled"); return; }
+    if (!*s && kind != P_KITNAME) { message(0, "cancelled"); return; }
     switch (kind) {
     case P_OPEN:   open_file(s); break;
     case P_SAVE:   save_to(s); break;
@@ -688,9 +688,13 @@ static void prompt_key(int k) {
     case P_KITWAV: {
         int kit = ed.item[SCR_KIT], slot = ed.row[SCR_KIT];
         if (gbt_kit_load_wav(&song, kit, slot, s)) message(1, "cannot load %s (PCM .wav? kit full?)", s);
-        else message(0, "loaded %s into kit %X slot %X", s, kit, slot);
+        else message(0, "loaded %s into kit %X slot %X as %s", s, kit, slot, song.kits[kit].name[slot]);
         break;
     }
+    case P_KITNAME:
+        gbt_kit_name(&song, ed.item[SCR_KIT], ed.row[SCR_KIT], s);
+        message(0, "slot %X named %s", ed.row[SCR_KIT], song.kits[ed.item[SCR_KIT]].name[ed.row[SCR_KIT]]);
+        break;
     }
 }
 
@@ -999,9 +1003,15 @@ static void kit_key(int k) {
         break;
     }
     case K_DEL: case K_BKSP:
-        K->length[slot] = 0; K->start[slot] = 0;
-        message(0, "cleared slot %X (space is reclaimed by x + reload)", slot);
+        gbt_kit_remove(&song, kit, slot);
+        message(0, "removed slot %X (%d samples free)", slot, GBT_KIT_SAMPLES - K->used);
         break;
+    case 'n': {
+        char label[48];
+        snprintf(label, sizeof label, "name for kit %X slot %X (3 chars): ", kit, slot);
+        start_prompt(P_KITNAME, label, K->name[slot]);
+        break;
+    }
     case 'b':
         gbt_kit_clear(&song, kit);
         gbt_kit_builtin(&song, kit);
@@ -1052,7 +1062,7 @@ static void handle_key(int k) {
         cell_set(&c, v < 0 ? 0 : v > 15 ? 15 : v);
         return;
     }
-    if (s == SCR_KIT && (k == K_ENTER || k == K_DEL || k == K_BKSP || k == 'b' || k == 'x' || k == 'p')) {
+    if (s == SCR_KIT && (k == K_ENTER || k == K_DEL || k == K_BKSP || k == 'b' || k == 'x' || k == 'p' || k == 'n')) {
         kit_key(k);
         return;
     }
@@ -1099,7 +1109,13 @@ static void handle_key(int k) {
             s8a_live_queue(ch, song.song[row][ch] != GBT_NONE ? row : GBT_LIVE_STOP);
             message(0, "queued row %02X on %s", row, CH_NAME[ch]);
         } else if (st.playing) s8a_stop();
-        else s8a_play(ed.row[SCR_SONG]);
+        else if (s == SCR_CHAIN) {
+            s8a_play_chain(ed.channel, ed.item[SCR_CHAIN]);
+            message(0, "looping chain %02X on %s", ed.item[SCR_CHAIN], CH_NAME[ed.channel]);
+        } else if (s == SCR_PHRASE) {
+            s8a_play_phrase(ed.channel, ed.item[SCR_PHRASE]);
+            message(0, "looping phrase %02X on %s", ed.item[SCR_PHRASE], CH_NAME[ed.channel]);
+        } else s8a_play(ed.row[SCR_SONG]);
         break;
     case 0:                                   /* ctrl+space: queue whole row (live) */
         if (st.live) {
@@ -1116,6 +1132,10 @@ static void handle_key(int k) {
     }
     case K_F5: s8a_live(!st.live); message(0, st.live ? "live mode off" : "live mode: Space queues a row"); break;
     case K_F6: s8a_stop(); break;
+    case K_F9: case CTRL('F'):
+        ed.follow = !ed.follow;
+        message(0, ed.follow ? "follow on: the cursor tracks %s" : "follow off", CH_NAME[ed.channel]);
+        break;
 
     /* files */
     case CTRL('S'):
@@ -1193,6 +1213,19 @@ static void draw_chain(int top) {
     }
 }
 
+/* the kit sample name a phrase row plays, or NULL if not a kit note */
+static const char *kit_note_name(int phrase, int row) {
+    const GbtPhrase *ph = &song.phrases[phrase];
+    int note = ph->row[row].note, in = -1;
+    if (!note) return NULL;
+    for (int r = row; r >= 0 && in < 0; r--) if (ph->row[r].instr != GBT_NONE) in = ph->row[r].instr;
+    if (in < 0 || in >= GBT_NUM_INSTR || song.instr[in].kit >= GBT_NUM_KITS) return NULL;
+    const GbtKit *k = &song.kits[song.instr[in].kit];
+    int slot = note - GBT_KIT_NOTE(0);
+    if (slot < 0 || slot >= GBT_KIT_SLOTS || !k->length[slot]) return NULL;
+    return k->name[slot][0] ? k->name[slot] : NULL;
+}
+
 static void draw_phrase(int top) {
     draw_rows_header(top, "   NOTE IN CMD");
     for (int r = 0; r < GBT_ROWS; r++) {
@@ -1200,6 +1233,12 @@ static void draw_phrase(int top) {
         putf(1, y, A_BAR, "%X", r);
         if (playing_here(SCR_PHRASE, r)) put(2, y, A_PLAY, ">");
         draw_cell(4, y, r, 0, 1);
+        const char *kn = kit_note_name(ed.item[SCR_PHRASE], r);
+        if (kn) {                                   /* show the sample name */
+            char b[4];
+            snprintf(b, sizeof b, "%-3s", kn);
+            put(4, y, is_cursor(r, 0) ? A_CUR : in_sel(r, 0) ? A_SEL : A_BAR, b);
+        }
         draw_cell(9, y, r, 1, 1);
         draw_cell(12, y, r, 2, 1);
         draw_cell(13, y, r, 3, song.phrases[ed.item[SCR_PHRASE]].row[r].cmd ? 0 : 2);
@@ -1261,13 +1300,14 @@ static void draw_wave(int top) {
 
 static void draw_kit(int top) {
     const GbtKit *K = &song.kits[ed.item[SCR_KIT]];
-    putf(1, top, A_HEAD, "SL NOTE  SAMPLES  SECONDS");
+    putf(1, top, A_HEAD, "SL NOTE NAME SAMPLES  SECONDS");
     for (int r = 0; r < GBT_KIT_SLOTS; r++) {
         int y = top + 1 + r, cur = ed.row[SCR_KIT] == r;
         char nn[8];
         note_name(GBT_KIT_NOTE(r), nn);
-        if (K->length[r]) putf(1, y, cur ? A_CUR : A_NORM, "%X  %s   %5d   %5.2f ", r, nn, K->length[r], K->length[r] / (double)GBT_KIT_RATE);
-        else putf(1, y, cur ? A_CUR : A_DIM, "%X  %s   -----   ----- ", r, nn);
+        if (K->length[r]) putf(1, y, cur ? A_CUR : A_NORM, "%X  %s  %-3s  %5d   %5.2f ", r, nn,
+                               K->name[r][0] ? K->name[r] : "---", K->length[r], K->length[r] / (double)GBT_KIT_RATE);
+        else putf(1, y, cur ? A_CUR : A_DIM, "%X  %s  ---  -----   ----- ", r, nn);
     }
     putf(1, top + 1 + GBT_KIT_SLOTS, A_DIM, "used %d / %d samples (%.1f s)", K->used, GBT_KIT_SAMPLES,
          K->used / (double)GBT_KIT_RATE);
@@ -1285,7 +1325,10 @@ static void draw_project(int top) {
 }
 
 static void draw_panel(int x, int top) {
-    const char *state = !st.playing ? "STOP" : st.live ? "LIVE" : "PLAY";
+    int solo = 0;
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) if (st.ch[ch].solo && st.ch[ch].pos_valid) solo = 1;
+    const char *state = !st.playing ? "STOP" : st.live ? "LIVE" : solo ? "LOOP" : "PLAY";
+    if (ed.follow) put(x + 22, top, A_MSG, "FOLLOW");
     putf(x, top, st.playing ? A_PLAY : A_HEAD, "%s", state);
     putf(x + 5, top, A_NORM, "%3d BPM  %s", st.playing ? st.tempo : song.tempo, MODEL_NAMES[ed.model]);
     for (int ch = 0; ch < GBT_CHANNELS; ch++) {
@@ -1293,9 +1336,13 @@ static void draw_panel(int x, int top) {
         int sel = ch == ed.channel;
         putf(x, y, sel ? A_TITLE : A_HEAD, "%s", CH_NAME[ch]);
         if (st.ch[ch].muted) { put(x + 4, y, A_WARN, "muted"); continue; }
-        if (st.ch[ch].pos_valid)
-            putf(x + 4, y, A_NORM, "%02X %02X %02X.%X", st.ch[ch].song_row, st.ch[ch].chain,
+        if (st.ch[ch].pos_valid) {
+            char sr[4] = "--", chn[4] = "--";
+            if (!st.ch[ch].solo) snprintf(sr, sizeof sr, "%02X", st.ch[ch].song_row & 0xFF);
+            if (st.ch[ch].chain < GBT_NUM_CHAINS) snprintf(chn, sizeof chn, "%02X", st.ch[ch].chain);
+            putf(x + 4, y, A_NORM, "%s %s %02X.%X", sr, chn,
                  st.ch[ch].phrase == GBT_NONE ? 0 : st.ch[ch].phrase, st.ch[ch].phrase_row);
+        }
         else put(x + 4, y, A_DIM, "-- -- --.-");
         if (st.ch[ch].sounding) {
             char nn[8];
@@ -1348,13 +1395,13 @@ static void draw_help(void) {
         "  Ctrl-X cut, Del clear, +/- Shift-Up/Down transpose, Esc cancel; Ctrl-V pastes",
         "Ctrl-Z undo   Ctrl-Y redo",
         "",
-        "Space    play from song cursor row / stop     F1-F4  mute PU1 PU2 WAV NOI",
+        "Space    play from song row; in CHAIN/PHRASE loop it / stop   F1-F4 mute",
         "F5       live mode: Space queues the cursor row on a channel, Ctrl-Space on all",
-        "F6       stop",
+        "F6       stop          F9 or Ctrl-F  follow playback with the cursor",
         "",
         "Ctrl-S save   Ctrl-W save as   Ctrl-O open   Ctrl-E export .wav   Ctrl-Q quit",
         "WAVE: Up/Down change sample, s t w q = sine triangle saw square",
-        "KIT: Enter load .wav, p preview, Del clear slot, b built-in drums, x clear kit",
+        "KIT: Enter load .wav, n name, p preview, Del remove, b built-in, x clear kit",
     };
     int n = (int)(sizeof L / sizeof L[0]);
     for (int i = 0; i < n && 2 + i < H; i++) put(2, 2 + i, i == 0 ? A_TITLE : A_NORM, L[i]);
@@ -1413,6 +1460,29 @@ static void draw(void) {
     flush_screen();
 }
 
+static void follow_playback(void) {
+    if (!ed.follow || !st.playing) return;
+    int ch = ed.channel;
+    if (!st.ch[ch].pos_valid) return;
+    switch (ed.screen) {
+    case SCR_SONG:
+        if (!st.ch[ch].solo) { ed.row[SCR_SONG] = st.ch[ch].song_row; ed.col[SCR_SONG] = ch; }
+        break;
+    case SCR_CHAIN:
+        if (st.ch[ch].chain < GBT_NUM_CHAINS) {
+            ed.item[SCR_CHAIN] = st.ch[ch].chain;
+            ed.row[SCR_CHAIN] = st.ch[ch].chain_row;
+        }
+        break;
+    case SCR_PHRASE:
+        if (st.ch[ch].phrase < GBT_NUM_PHRASES) {
+            ed.item[SCR_PHRASE] = st.ch[ch].phrase;
+            ed.row[SCR_PHRASE] = st.ch[ch].phrase_row;
+        }
+        break;
+    }
+}
+
 /* ======================================================================
  * main
  * ==================================================================== */
@@ -1463,6 +1533,7 @@ int main(int argc, char **argv) {
         }
         s8a_sync();
         s8a_status(&st);
+        follow_playback();
         draw();
     }
     s8a_close();

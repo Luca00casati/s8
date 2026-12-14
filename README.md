@@ -50,7 +50,8 @@ for every key; the essentials:
 | `Ctrl-B`, `Ctrl-A` | start a block selection (arrows extend it) / select all |
 | with a selection | `Ctrl-C` copy, `Ctrl-X` cut, `Del` clear, `+` `-` `Shift`+Up/Down transpose, `Esc` cancel |
 | `Ctrl-Z`, `Ctrl-Y` | undo / redo |
-| `Space` | play from the song cursor row / stop |
+| `Space` | play from the song cursor row / stop; on CHAIN or PHRASE: loop just that chain or phrase |
+| `F9` or `Ctrl-F` | follow: the cursor tracks the playing row, screens show what plays |
 | `F1`-`F4`, `F5`, `F6` | mute a channel, live mode, stop |
 | `Ctrl-S`, `Ctrl-W`, `Ctrl-O`, `Ctrl-E`, `Ctrl-Q` | save, save as, open, export .wav, quit |
 
@@ -62,8 +63,10 @@ no notes; empty cells stay empty.
 
 In live mode (`F5`), `Space` queues the cursor's song row on that channel and
 `Ctrl-Space` queues the whole row; channels switch at the end of their
-chain. The KIT screen loads `.wav` samples into slots (`Enter`), previews
-them (`p`) or fills the kit with built-in drums (`b`).
+chain. The KIT screen loads `.wav` samples into slots (`Enter`), names them (`n`;
+phrases then show `KIK`, `SNR`... instead of notes), previews them (`p`),
+removes them (`Del`, the memory is reclaimed) or fills the kit with built-in
+drums (`b`).
 
 The UI and audio threads never share a lock: edits travel to the audio
 thread as small patches through a lock-free queue (`s8audio.c`).

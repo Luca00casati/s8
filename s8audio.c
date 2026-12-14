@@ -13,7 +13,8 @@
 #define MA_NO_ENGINE
 #include "third_party/miniaudio.h"
 
-enum { MSG_PATCH, MSG_PLAY, MSG_STOP, MSG_NOTE, MSG_MUTE, MSG_LIVE, MSG_QUEUE, MSG_MODEL, MSG_TEMPO };
+enum { MSG_PATCH, MSG_PLAY, MSG_STOP, MSG_NOTE, MSG_MUTE, MSG_LIVE, MSG_QUEUE, MSG_MODEL, MSG_TEMPO,
+       MSG_PLAY_CHAIN, MSG_PLAY_PHRASE };
 
 #define PATCH_BYTES 56
 #define QUEUE_SIZE  8192                      /* power of two */
@@ -70,9 +71,9 @@ static void publish_status(void) {
         s.ch[ch].song_row = v->pos_song_row;
         s.ch[ch].chain_row = v->pos_chain_row;
         s.ch[ch].phrase_row = v->pos_phrase_row;
-        int chain = play_song.song[v->pos_song_row][ch];
-        s.ch[ch].chain = chain;
-        s.ch[ch].phrase = chain < GBT_NUM_CHAINS ? play_song.chains[chain].phrase[v->pos_chain_row] : GBT_NONE;
+        s.ch[ch].chain = v->pos_chain;
+        s.ch[ch].phrase = v->pos_phrase;
+        s.ch[ch].solo = v->solo;
     }
     int w[STATUS_WORDS];
     memcpy(w, &s, sizeof w);
@@ -110,6 +111,8 @@ static void handle(const Msg *m) {
     case MSG_QUEUE: gbt_live_queue(&player, m->a, m->c); break;
     case MSG_MODEL: gbt_set_model(&player, m->a); break;
     case MSG_TEMPO: if (m->c >= 20) player.tempo = m->c; break;
+    case MSG_PLAY_CHAIN:  gbt_play_chain(&player, m->a, m->c); break;
+    case MSG_PLAY_PHRASE: gbt_play_phrase(&player, m->a, m->c); break;
     }
 }
 
@@ -158,6 +161,8 @@ void s8a_live(int on)               { send(MSG_LIVE, on, 0, 0); }
 void s8a_live_queue(int ch, int r)  { send(MSG_QUEUE, ch, 0, r); }
 void s8a_model(int model)           { send(MSG_MODEL, model, 0, 0); }
 void s8a_tempo(int bpm)             { send(MSG_TEMPO, 0, 0, bpm); }
+void s8a_play_chain(int ch, int c)  { send(MSG_PLAY_CHAIN, ch, 0, c); }
+void s8a_play_phrase(int ch, int p) { send(MSG_PLAY_PHRASE, ch, 0, p); }
 
 int s8a_start(const GbtSong *song, int rate, const char **device_name) {
     ui_song = song;

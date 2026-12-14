@@ -17,7 +17,7 @@ typedef struct {
     int playing, live, tempo, model;
     struct {
         int active, muted, sounding, note, instr, queued;
-        int pos_valid, song_row, chain, chain_row, phrase, phrase_row;
+        int pos_valid, song_row, chain, chain_row, phrase, phrase_row, solo;
     } ch[GBT_CHANNELS];
 } S8Status;
 
@@ -32,6 +32,8 @@ int  s8a_sync(void);
 void s8a_status(S8Status *out);
 
 void s8a_play(int song_row);
+void s8a_play_chain(int channel, int chain);     /* loop one chain  */
+void s8a_play_phrase(int channel, int phrase);   /* loop one phrase */
 void s8a_stop(void);
 void s8a_note(int channel, int note, int instr);
 /* like s8a_note, but the note is cut after one beat (editor previews) */

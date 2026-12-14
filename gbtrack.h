@@ -87,6 +87,7 @@ typedef struct {
 typedef struct { uint8_t ticks[GBT_ROWS]; } GbtGroove;   /* 0 ends the cycle */
 typedef struct {
     uint16_t start[GBT_KIT_SLOTS], length[GBT_KIT_SLOTS];   /* in samples   */
+    char     name[GBT_KIT_SLOTS][4];                      /* e.g. "KIK"   */
     uint16_t used;                                        /* samples used */
     uint8_t  data[GBT_KIT_SAMPLES / 2];                   /* packed 4-bit */
 } GbtKit;
@@ -157,11 +158,19 @@ void gbt_wave_morph(GbtSong *s, int first, int frames,
 /* Kits */
 void gbt_kit_clear(GbtSong *s, int kit);
 /* Store mono 16-bit PCM in a kit slot: resampled to GBT_KIT_RATE, peak-
- * normalised and quantised to 4 bits. Returns 0, or -1 if the kit is full
- * or arguments are bad. Re-filling a slot does not reclaim its old space. */
+ * normalised and quantised to 4 bits. A slot's old sample is replaced and
+ * its space reclaimed. Returns 0, or -1 if the kit is full or arguments
+ * are bad. */
 int  gbt_kit_sample(GbtSong *s, int kit, int slot, const int16_t *pcm, int len, int rate);
-/* Same, from a PCM .wav file (8/16-bit, mono or stereo). */
+/* Same, from a PCM .wav file (8/16-bit, mono or stereo). The slot is named
+ * after the file (first 3 letters/digits, upper case). */
 int  gbt_kit_load_wav(GbtSong *s, int kit, int slot, const char *path);
+/* Name a slot (up to 3 characters, shown instead of the note). */
+void gbt_kit_name(GbtSong *s, int kit, int slot, const char *name);
+/* Empty a slot and reclaim its space. */
+void gbt_kit_remove(GbtSong *s, int kit, int slot);
+/* Pack a kit's samples together, reclaiming unused space. */
+void gbt_kit_compact(GbtSong *s, int kit);
 /* Fill slots 0-7 with synthesised drums (GBT_KIT_KICK ...). */
 void gbt_kit_builtin(GbtSong *s, int kit);
 
@@ -194,6 +203,8 @@ typedef struct {
     char last_cmd; int last_param;      /* for Z */
     int queued;                         /* live mode: GBT_LIVE_* or row */
     int pos_valid, pos_song_row, pos_chain_row, pos_phrase_row;  /* last row played */
+    int pos_chain, pos_phrase;          /* chain/phrase of that row     */
+    int solo, solo_id;                  /* GBT_SOLO_*: loop one chain/phrase */
     int last_reg;                       /* last frequency/NR43 written */
 } GbtVoice;
 
@@ -209,6 +220,7 @@ typedef struct {
 } GbtPlayer;
 
 #define GBT_LIVE_NONE (-1)              /* nothing queued                   */
+enum { GBT_SOLO_NONE, GBT_SOLO_CHAIN, GBT_SOLO_PHRASE };
 #define GBT_LIVE_STOP (-2)              /* stop the channel at chain end    */
 
 void gbt_init(GbtPlayer *p, const GbtSong *song, int sample_rate);
@@ -222,6 +234,9 @@ void gbt_live(GbtPlayer *p, int on);
  * In live mode this also restarts a stopped player. */
 void gbt_live_queue(GbtPlayer *p, int channel, int row);
 void gbt_play(GbtPlayer *p, int song_row);
+/* Loop one chain / one phrase on a channel; the other channels stop. */
+void gbt_play_chain(GbtPlayer *p, int channel, int chain);
+void gbt_play_phrase(GbtPlayer *p, int channel, int phrase);
 void gbt_stop(GbtPlayer *p);                       /* soft-kills all notes */
 void gbt_mute(GbtPlayer *p, int channel, int muted);
 /* Play a note right now (jamming / sound effects). Works while stopped.
