@@ -1,5 +1,6 @@
 # build outputs
 /song
+/songs
 /play
 /editor
 tests/run_tests
