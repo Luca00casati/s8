@@ -75,19 +75,20 @@ static void add_delta(GbApu *a, int side, int delta) {
     for (int j = 0; j < GB_BLIP_WIDTH; j++) b[j] += d * k[j];
 }
 
+/* digital channel output 0..15 */
+static int chan_digital(const GbApu *a, int i) {
+    const GbChannel *c = &a->ch[i];
+    if (!c->enabled) return 0;
+    switch (i) {
+    case 0: case 1: return DUTY[c->duty][c->duty_pos] ? c->vol : 0;
+    case 2:         return c->wave_sample >> c->wave_shift;
+    default:        return (~c->lfsr & 1) ? c->vol : 0;
+    }
+}
+
 /* DAC output, -15..+15 (0 when the DAC is off) */
 static int chan_level(const GbApu *a, int i) {
-    const GbChannel *c = &a->ch[i];
-    if (!c->dac) return 0;
-    int d = 0;
-    if (c->enabled) {
-        switch (i) {
-        case 0: case 1: d = DUTY[c->duty][c->duty_pos] ? c->vol : 0; break;
-        case 2: d = c->wave_sample >> c->wave_shift; break;
-        case 3: d = (~c->lfsr & 1) ? c->vol : 0; break;
-        }
-    }
-    return 2 * d - 15;
+    return a->ch[i].dac ? 2 * chan_digital(a, i) - 15 : 0;
 }
 
 static void update_output(GbApu *a) {
@@ -122,6 +123,8 @@ static int sweep_calc(GbChannel *c) {
 static void trigger(GbApu *a, int n) {
     GbChannel *c = &a->ch[n];
     c->enabled = c->dac;
+    c->triggered = 1;
+    c->env_stopped = 0;
     if (c->length == 0) {
         c->length = (n == 2) ? 256 : 64;
         if (c->length_en && (a->fs_step & 1)) c->length--;   /* extra clock quirk */
@@ -143,6 +146,12 @@ static void trigger(GbApu *a, int n) {
 }
 
 static void write_envelope(GbChannel *c, uint8_t v) {
+    if (c->enabled) {                        /* "zombie mode" volume change */
+        if (c->env_period == 0 && !c->env_stopped) c->vol++;
+        else if (!c->env_up) c->vol += 2;
+        if (c->env_up != ((v >> 3) & 1)) c->vol = 16 - c->vol;
+        c->vol &= 15;
+    }
     c->env_init = v >> 4;
     c->env_up = (v >> 3) & 1;
     c->env_period = v & 7;
@@ -163,7 +172,7 @@ static void write_control(GbApu *a, int n, uint8_t v) {
 
 static void power_off(GbApu *a) {
     for (int i = 0; i < 4; i++) {           /* DMG keeps length counters */
-        int len = a->ch[i].length;
+        int len = a->model == GB_MODEL_DMG ? a->ch[i].length : 0;
         memset(&a->ch[i], 0, sizeof a->ch[i]);
         a->ch[i].length = len;
     }
@@ -177,6 +186,7 @@ void gb_apu_write(GbApu *a, uint16_t addr, uint8_t v) {
         return;
     }
     if (!a->power && addr != 0xFF26) {      /* DMG: only length writable when off */
+        if (a->model != GB_MODEL_DMG) return;
         switch (addr) {
         case 0xFF11: a->ch[0].length = 64 - (v & 63); break;
         case 0xFF16: a->ch[1].length = 64 - (v & 63); break;
@@ -225,6 +235,10 @@ void gb_apu_write(GbApu *a, uint16_t addr, uint8_t v) {
 }
 
 uint8_t gb_apu_read(const GbApu *a, uint16_t addr) {
+    if (a->model == GB_MODEL_CGB && (addr == 0xFF76 || addr == 0xFF77)) {
+        int i = (addr - 0xFF76) * 2;
+        return (uint8_t)(chan_digital(a, i) | chan_digital(a, i + 1) << 4);
+    }
     if (addr >= 0xFF30 && addr <= 0xFF3F) return a->wave[addr - 0xFF30];
     if (addr < 0xFF10 || addr > 0xFF2F) return 0xFF;
     if (addr == 0xFF26) {
@@ -251,6 +265,7 @@ static void clock_envelope(GbApu *a) {
         if (!c->env_period) continue;
         if (c->env_up && c->vol < 15) c->vol++;
         else if (!c->env_up && c->vol > 0) c->vol--;
+        else c->env_stopped = 1;
     }
 }
 static void clock_sweep(GbApu *a) {
@@ -302,9 +317,12 @@ static void run_until(GbApu *a, uint64_t end) {
         if (c->enabled && c->timer <= 0) {
             c->timer += (2048 - c->freq) * 2;
             c->wave_pos = (c->wave_pos + 1) & 31;
+            c->triggered = 0;
             if (c->wave_pos == 0 && a->wave_hook) a->wave_hook(a->hook_user, a);
-            uint8_t b = a->wave[c->wave_pos >> 1];
-            c->wave_sample = (c->wave_pos & 1) ? (b & 15) : (b >> 4);
+            if (!c->triggered) {             /* a retrigger keeps the old sample */
+                uint8_t b = a->wave[c->wave_pos >> 1];
+                c->wave_sample = (c->wave_pos & 1) ? (b & 15) : (b >> 4);
+            }
         }
         c = &a->ch[3];
         if (c->enabled && c->timer <= 0) {
@@ -352,13 +370,23 @@ void gb_apu_render(GbApu *a, int16_t *out, int frames) {
 
 void gb_apu_set_gain(GbApu *a, float gain) { a->gain = gain; }
 
+/* output capacitor charge factor per CPU clock -> per output sample */
+static void set_filter(GbApu *a) {
+    double per_clock = a->model == GB_MODEL_CGB ? 0.998943 : 0.999958;
+    a->hp_charge = (float)m_exp(m_log(per_clock) * GB_CPU_HZ / a->sample_rate);
+}
+
+void gb_apu_set_model(GbApu *a, int model) {
+    a->model = model == GB_MODEL_CGB ? GB_MODEL_CGB : GB_MODEL_DMG;
+    set_filter(a);
+}
+
 void gb_apu_init(GbApu *a, int sample_rate) {
     memset(a, 0, sizeof *a);
     a->sample_rate = sample_rate;
     a->gain = 1.0f;
     a->pos_step = ((uint64_t)sample_rate << 32) / GB_CPU_HZ;
-    /* DMG capacitor: 0.999958 per CPU clock -> per output sample */
-    a->hp_charge = (float)m_exp(m_log(0.999958) * GB_CPU_HZ / sample_rate);
+    set_filter(a);
     a->fs_timer = 8192;
     build_kernel(a);
     gb_apu_write(a, 0xFF26, 0x80);

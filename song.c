@@ -1,9 +1,14 @@
-/* song.c - example: a tune written LSDJ-style, rendered to song.wav
- * Build: make      Run: ./song
+/* song.c - render a song to a WAV file.
+ *
+ *   ./song                          render the built-in demo to song.wav
+ *   ./song my.s8 [out.wav]          render a .s8 song file
+ *   ./song --save-demo demo.s8      write the built-in demo as a .s8 file
+ *   options: --cgb (Game Boy Color sound), --loops N (default 2)
  */
 #include "demo.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define RATE 44100
 
@@ -23,16 +28,46 @@ static void write_wav(const char *path, const int16_t *pcm, int frames) {
 static GbtSong song;
 static GbtPlayer player;
 
-int main(void) {
-    demo_song(&song);
+static int usage(void) {
+    fprintf(stderr, "usage: song [--cgb] [--loops N] [song.s8 [out.wav]]\n"
+                    "       song --save-demo out.s8\n");
+    return 2;
+}
+
+int main(int argc, char **argv) {
+    const char *in = NULL, *out = "song.wav";
+    int cgb = 0, loops = 2, nfiles = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--save-demo")) {
+            if (i + 1 >= argc) return usage();
+            demo_song(&song);
+            if (gbt_song_save(&song, argv[i + 1])) { perror(argv[i + 1]); return 1; }
+            printf("wrote %s\n", argv[i + 1]);
+            return 0;
+        }
+        else if (!strcmp(argv[i], "--cgb")) cgb = 1;
+        else if (!strcmp(argv[i], "--loops") && i + 1 < argc) loops = atoi(argv[++i]);
+        else if (argv[i][0] == '-') return usage();
+        else if (nfiles == 0) { in = argv[i]; nfiles++; }
+        else if (nfiles == 1) { out = argv[i]; nfiles++; }
+        else return usage();
+    }
+    if (loops < 1) loops = 1;
+
+    if (in) {
+        char err[128];
+        if (gbt_song_load(&song, in, err, sizeof err)) { fprintf(stderr, "%s: %s\n", in, err); return 1; }
+    } else demo_song(&song);
+
     gbt_init(&player, &song, RATE);
+    if (cgb) gbt_set_model(&player, GB_MODEL_CGB);
     gbt_play(&player, 0);
 
-    const int chunk = 256, max_frames = RATE * 120;
+    const int chunk = 256, max_frames = RATE * 600;     /* 10 min cap */
     int16_t *pcm = malloc((size_t)max_frames * 2 * sizeof *pcm);
     if (!pcm) return 1;
     int pos = 0;
-    while (gbt_loops(&player) < 2 && pos + chunk <= max_frames) {
+    while (gbt_loops(&player) < loops && pos + chunk <= max_frames) {
         gbt_render(&player, pcm + 2 * pos, chunk);
         pos += chunk;
     }
@@ -41,8 +76,8 @@ int main(void) {
     gbt_render(&player, pcm + 2 * pos, tail);
     pos += tail;
 
-    write_wav("song.wav", pcm, pos);
-    printf("wrote song.wav (%.1f s)\n", (double)pos / RATE);
+    write_wav(out, pcm, pos);
+    printf("wrote %s (%.1f s)\n", out, (double)pos / RATE);
     free(pcm);
     return 0;
 }

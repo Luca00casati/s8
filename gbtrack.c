@@ -70,7 +70,7 @@ void gbt_song_init(GbtSong *s) {
     for (int i = 0; i < GBT_NUM_INSTR; i++) {
         GbtInstrument *in = &s->instr[i];
         in->envelope = 0xF0; in->volume = 1; in->duty = 2; in->pan = GBT_PAN_LR;
-        in->table = GBT_NONE; in->wave_speed = 1; in->kit = GBT_NONE;
+        in->table = GBT_NONE; in->wave_speed = 1; in->kit = GBT_NONE; in->kit2 = GBT_NONE;
     }
     uint8_t tri[32];
     gbt_wave_shape(tri, GBT_WAVE_TRIANGLE, 0);
@@ -93,8 +93,9 @@ static int hexd(char c) {
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
 }
-static int hex2(const char *t) {           /* "--" -> GBT_NONE, error -> -1 */
-    if (t[0] == '-' && t[1] == '-' && !t[2]) return GBT_NONE;
+#define HEX_EMPTY (-2)
+static int hex2(const char *t) {           /* "--" -> HEX_EMPTY, error -> -1 */
+    if (t[0] == '-' && t[1] == '-' && !t[2]) return HEX_EMPTY;
     int a = hexd(t[0]), b = a < 0 ? -1 : hexd(t[1]);
     return (b < 0 || t[2]) ? -1 : a * 16 + b;
 }
@@ -112,7 +113,7 @@ static int parse_cmd(const char *t, char *cmd, uint8_t *param) {
     char c = t[0];
     if (c >= 'a' && c <= 'z') c = (char)(c - 32);
     int v = hex2(t + 1);
-    if (c < 'A' || c > 'Z' || v < 0 || v == GBT_NONE) return -1;
+    if (c < 'A' || c > 'Z' || v < 0) return -1;
     *cmd = c; *param = (uint8_t)v;
     return 0;
 }
@@ -128,6 +129,7 @@ int gbt_phrase(GbtSong *s, int id, const char *text) {
         if (r == GBT_ROWS || !next_tok(&text, b) || !next_tok(&text, c)) return r + 1;
         GbtStep *st = &ph->row[r];
         int note = parse_note(a), ins = hex2(b);
+        if (ins == HEX_EMPTY) ins = GBT_NONE;
         if (note < 0 || ins < 0 || (ins != GBT_NONE && ins >= GBT_NUM_INSTR) ||
             parse_cmd(c, &st->cmd, &st->param)) return r + 1;
         st->note = (uint8_t)note; st->instr = (uint8_t)ins;
@@ -145,7 +147,8 @@ int gbt_chain(GbtSong *s, int id, const char *text) {
         if (!next_tok(&text, a)) return 0;
         if (r == GBT_ROWS || !next_tok(&text, b)) return r + 1;
         int ph = hex2(a), tr = hex2(b);
-        if (ph < 0 || tr < 0 || tr == GBT_NONE) return r + 1;
+        if (ph == HEX_EMPTY) ph = GBT_NONE;
+        if (ph < 0 || tr < 0) return r + 1;
         c->phrase[r] = (uint8_t)ph;
         c->transpose[r] = (int8_t)(uint8_t)tr;
     }
@@ -158,6 +161,7 @@ int gbt_song_rows(GbtSong *s, int first, const char *text) {
         for (int ch = 0; ch < GBT_CHANNELS; ch++) {
             if (!next_tok(&text, t)) return ch ? r - first + 1 : 0;
             int c = hex2(t);
+            if (c == HEX_EMPTY) c = GBT_NONE;
             if (r >= GBT_SONG_ROWS || c < 0 || (c != GBT_NONE && c >= GBT_NUM_CHAINS))
                 return r - first + 1;
             s->song[r][ch] = (uint8_t)c;
@@ -370,6 +374,7 @@ static int synth_drum(int16_t *out, int kind) {
 
 void gbt_kit_builtin(GbtSong *s, int kit) {
     static int16_t tmp[GBT_KIT_RATE / 2];
+    drum_rng = 0x12345678u;                 /* same drums on every call */
     for (int d = 0; d < GBT_KIT_BUILTIN_COUNT; d++) {
         int n = synth_drum(tmp, d);
         gbt_kit_sample(s, kit, d, tmp, n, GBT_KIT_RATE);
@@ -405,6 +410,8 @@ static void load_instr(GbtPlayer *p, int ch, int i) {
     v->sweep = in->sweep; v->finetune = in->finetune; v->vib_shape = in->vib_shape;
     v->width7 = in->noise_7bit & 1; v->length = in->length; v->wave = in->wave;
     v->kit = in->kit < GBT_NUM_KITS ? in->kit : GBT_NONE; v->kit_loop = in->kit_loop;
+    v->kit2 = in->kit2 < GBT_NUM_KITS ? in->kit2 : GBT_NONE;
+    v->kit2_offset = in->kit2_offset; v->kit_grit = in->kit_grit;
     if (v->pan != in->pan) { v->pan = in->pan & 3; update_pan(p); }
 }
 
@@ -456,41 +463,79 @@ static void write_pitch(GbtPlayer *p, int ch, int trig) {
 }
 
 /* Wave hook: runs exactly when the wave channel wraps; streams the next 32
-   kit samples into wave RAM. After the sample ends it ramps to 0 (= the
-   channel's idle level) so the end of a hit does not click. */
+   kit samples into wave RAM. Two layered kits are averaged. After the
+   samples end it ramps to 0 (= the channel's idle level) so the end of a
+   hit does not click. */
+static int kit_next(const GbtKit *k, int *pos, int start, int end, int loop) {
+    if (*pos >= end) return -1;
+    int s = kit_nibble(k, (*pos)++);
+    if (*pos == end && loop) *pos = start;
+    return s;
+}
+
 static void kit_stream(void *user, GbApu *apu) {
     GbtPlayer *p = user;
     GbtVoice *v = &p->v[GBT_WAV];
     if (!v->kit_on) return;
-    const GbtKit *k = &p->song->kits[v->kit];
+    const GbtKit *k1 = &p->song->kits[v->kit];
+    const GbtKit *k2 = v->kit2_on ? &p->song->kits[v->kit2] : NULL;
     for (int i = 0; i < 32; i++) {
+        int a = kit_next(k1, &v->kit_pos, v->kit_start, v->kit_end, v->kit_loop);
+        int b = k2 ? kit_next(k2, &v->kit2_pos, v->kit2_start, v->kit2_end, v->kit_loop) : -1;
         int smp;
-        if (v->kit_pos < v->kit_end) {
-            smp = v->kit_last = kit_nibble(k, v->kit_pos++);
-            if (v->kit_pos == v->kit_end && v->kit_loop) v->kit_pos = v->kit_start;
+        if (a >= 0 || b >= 0) {
+            if (!k2) smp = a;
+            else smp = ((a < 0 ? 8 : a) + (b < 0 ? 8 : b) + 1) >> 1;
+            v->kit_last = smp;
         } else {
             if (v->kit_last > 0 && (++v->kit_ramp & 3) == 0) v->kit_last--;
             smp = v->kit_last;
             if (!smp) v->kit_done = 1;
         }
-        uint8_t *b = &apu->wave[i >> 1];
-        *b = (i & 1) ? (uint8_t)((*b & 0xF0) | smp) : (uint8_t)((*b & 0x0F) | smp << 4);
+        uint8_t *bp = &apu->wave[i >> 1];
+        *bp = (i & 1) ? (uint8_t)((*bp & 0xF0) | smp) : (uint8_t)((*bp & 0x0F) | smp << 4);
+    }
+    if (v->kit_grit && !v->kit_done) {
+        /* what a DMG driver does: DAC off, rewrite, DAC on, retrigger. The
+           retrigger replays the stale sample instead of sample 0 and adds
+           a few clocks of delay -> a periodic glitch at ~358 Hz. */
+        gb_apu_write(apu, 0xFF1A, 0x00);
+        gb_apu_write(apu, 0xFF1A, 0x80);
+        gb_apu_write(apu, 0xFF1E, (uint8_t)(0x80 | (v->length ? 0x40 : 0) | (apu->ch[2].freq >> 8)));
     }
 }
 
-/* start a kit hit: note picks the slot; prefill the first 32 samples */
+/* start a kit hit: note picks the slot (+ layered slot); prefill 32 samples */
 static int kit_start(GbtPlayer *p, GbtVoice *v) {
     const GbtKit *k = &p->song->kits[v->kit];
     int slot = v->note - GBT_KIT_NOTE(0);
-    if (slot < 0 || slot >= GBT_KIT_SLOTS || !k->length[slot]) { v->kit_on = 0; return 0; }
-    v->kit_start = v->kit_pos = k->start[slot];
-    v->kit_end = k->start[slot] + k->length[slot];
+    int ok1 = slot >= 0 && slot < GBT_KIT_SLOTS && k->length[slot];
+    v->kit_start = v->kit_pos = ok1 ? k->start[slot] : 0;
+    v->kit_end = ok1 ? k->start[slot] + k->length[slot] : 0;
+    v->kit2_on = 0;
+    if (v->kit2 != GBT_NONE) {
+        const GbtKit *k2 = &p->song->kits[v->kit2];
+        int s2 = slot + v->kit2_offset;
+        if (s2 >= 0 && s2 < GBT_KIT_SLOTS && k2->length[s2]) {
+            v->kit2_on = 1;
+            v->kit2_start = v->kit2_pos = k2->start[s2];
+            v->kit2_end = k2->start[s2] + k2->length[s2];
+        }
+    }
+    if (!ok1 && !v->kit2_on) { v->kit_on = 0; return 0; }
     v->kit_last = 8; v->kit_ramp = 0; v->kit_done = 0; v->kit_on = 1;
     kit_stream(p, &p->apu);
     return 1;
 }
 
 static void kill_note(GbtPlayer *p, int ch);
+
+/* NRx2 value to write. A constant (period 0) envelope is written in "up"
+   mode: it sounds the same, keeps the DAC on even at volume 0, and lets
+   zombie-mode writes of 0x08 raise the volume one step each. */
+static int hw_env(const GbtVoice *v) {
+    return (v->env & 7) ? v->env : v->env | 0x08;
+}
 
 /* full register setup + trigger */
 static void sound_on(GbtPlayer *p, int ch) {
@@ -499,9 +544,9 @@ static void sound_on(GbtPlayer *p, int ch) {
     if (ch == GBT_WAV && v->kit != GBT_NONE && !kit_start(p, v)) { kill_note(p, ch); return; }
     switch (ch) {
     case GBT_PU1: wr(p, b, v->sweep); /* fallthrough */
-    case GBT_PU2: wr(p, b + 1, v->duty << 6 | length_bits(v, ch)); wr(p, b + 2, v->env); break;
+    case GBT_PU2: wr(p, b + 1, v->duty << 6 | length_bits(v, ch)); wr(p, b + 2, hw_env(v)); break;
     case GBT_WAV: wr(p, b, 0x80); wr(p, b + 1, length_bits(v, ch)); wr(p, b + 2, v->wave_vol << 5); break;
-    case GBT_NOI: wr(p, b + 1, length_bits(v, ch)); wr(p, b + 2, v->env); break;
+    case GBT_NOI: wr(p, b + 1, length_bits(v, ch)); wr(p, b + 2, hw_env(v)); break;
     }
     write_pitch(p, ch, 1);
 }
@@ -520,9 +565,13 @@ static void set_volume(GbtPlayer *p, int ch, int vol) {
     if (ch == GBT_WAV) {
         v->wave_vol = vol == 0 ? 0 : vol >= 10 ? 1 : vol >= 5 ? 2 : 3;
         wr(p, 0xFF1C, v->wave_vol << 5);
+    } else if (v->playing && !v->trig && (v->env & 7) == 0) {
+        /* zombie mode: each NRx2 write of 0x08 adds 1 (mod 16), no retrigger */
+        for (int n = (vol - (v->env >> 4)) & 15; n > 0; n--) wr(p, BASE[ch] + 2, 0x08);
+        v->env = (vol & 15) << 4 | (v->env & 0x0F);
     } else {
         v->env = (vol & 15) << 4 | (v->env & 0x0F);
-        if (v->playing) v->trig = 1;          /* DMG needs a retrigger */
+        if (v->playing) v->trig = 1;          /* envelope shape needs a retrigger */
     }
 }
 
@@ -542,8 +591,25 @@ static void note_on(GbtPlayer *p, int ch, int note) {
     }
 }
 
+static uint32_t rnd(GbtPlayer *p) {           /* xorshift32 */
+    uint32_t x = p->rng;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return p->rng = x;
+}
+
 static void apply_cmd(GbtPlayer *p, int ch, char cmd, int param, int from_table) {
     GbtVoice *v = &p->v[ch];
+    if (cmd == 'Z') {                              /* randomised repeat */
+        if (!v->last_cmd) return;
+        int x = param >> 4, y = param & 15;
+        int hi = v->last_param >> 4, lo = v->last_param & 15;
+        if (x) hi = (hi + (int)(rnd(p) % (uint32_t)(x + 1))) & 15;
+        if (y) lo = (lo + (int)(rnd(p) % (uint32_t)(y + 1))) & 15;
+        cmd = v->last_cmd;
+        param = hi << 4 | lo;
+    } else if (cmd) {
+        v->last_cmd = cmd; v->last_param = param;
+    }
     switch (cmd) {
     case 'A': v->table = param < GBT_NUM_TABLES ? param : GBT_NONE; v->table_row = 0; v->table_go = 1; break;
     case 'C':
@@ -614,6 +680,15 @@ static void next_chain_row(GbtPlayer *p, int ch) {
     const GbtChain *c = &s->chains[s->song[v->song_row][ch]];
     if (++v->chain_row < GBT_ROWS && c->phrase[v->chain_row] != GBT_NONE) return;
     v->chain_row = 0;
+    if (p->live) {                                  /* loop row or switch */
+        if (v->queued == GBT_LIVE_STOP) v->active = 0;
+        else if (v->queued >= 0) {
+            v->song_row = v->queued;
+            v->active = valid_chain(s, s->song[v->song_row][ch]);
+        } else v->loops++;
+        v->queued = GBT_LIVE_NONE;
+        return;
+    }
     int r = v->song_row + 1;
     if (r >= GBT_SONG_ROWS || !valid_chain(s, s->song[r][ch])) {   /* loop block */
         r = v->song_row;
@@ -715,8 +790,10 @@ void gbt_init(GbtPlayer *p, const GbtSong *song, int sample_rate) {
     for (int ch = 0; ch < GBT_CHANNELS; ch++) {
         GbtVoice *v = &p->v[ch];
         v->instr = GBT_NONE; v->table = GBT_NONE; v->kill = -1; v->kit = GBT_NONE;
-        v->pan = GBT_PAN_LR; v->last_reg = -1;
+        v->pan = GBT_PAN_LR; v->last_reg = -1; v->queued = GBT_LIVE_NONE;
+        v->kit2 = GBT_NONE;
     }
+    p->rng = 0x9E3779B9u;
     update_pan(p);
     /* Park every DAC "on but silent" so the first notes don't click,
        then let the DC-blocking filter settle. */
@@ -735,11 +812,33 @@ void gbt_play(GbtPlayer *p, int row) {
         v->active = valid_chain(p->song, p->song->song[row][ch]);
         v->song_row = row; v->chain_row = 0; v->phrase_row = 0;
         v->ticks_left = 0; v->groove = 0; v->groove_pos = 0;
-        v->loops = 0; v->hop = 0; v->delay = 0;
+        v->loops = 0; v->hop = 0; v->delay = 0; v->queued = GBT_LIVE_NONE;
     }
     p->tempo = p->song->tempo;
     p->tick_samples_left = 0;
     p->playing = 1;
+}
+
+void gbt_set_model(GbtPlayer *p, int model) { gb_apu_set_model(&p->apu, model); }
+
+void gbt_seed(GbtPlayer *p, uint32_t seed) { p->rng = seed ? seed : 1; }
+
+void gbt_live(GbtPlayer *p, int on) {
+    if (on && !p->playing) {                /* start silent, wait for queues */
+        for (int ch = 0; ch < GBT_CHANNELS; ch++) {
+            p->v[ch].active = 0; p->v[ch].queued = GBT_LIVE_NONE;
+        }
+        p->tempo = p->song->tempo;
+        p->tick_samples_left = 0;
+        p->playing = 1;
+    }
+    p->live = on != 0;
+}
+
+void gbt_live_queue(GbtPlayer *p, int ch, int row) {
+    if (ch < 0 || ch >= GBT_CHANNELS) return;
+    p->v[ch].queued = row == GBT_LIVE_STOP ? GBT_LIVE_STOP
+                    : clampi(row, 0, GBT_SONG_ROWS - 1);
 }
 
 void gbt_stop(GbtPlayer *p) {
@@ -765,9 +864,32 @@ int gbt_loops(const GbtPlayer *p) {
     return n < 0 ? 0 : n;
 }
 
+/* live mode: start queued rows on stopped channels, in sync with the
+   phrase grid of running channels */
+static void live_starts(GbtPlayer *p) {
+    if (!p->live || !p->playing) return;
+    int any = 0, boundary = 0;
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) {
+        const GbtVoice *v = &p->v[ch];
+        if (!v->active) continue;
+        any = 1;
+        if (v->ticks_left <= 0 && v->phrase_row == 0) boundary = 1;
+    }
+    if (any && !boundary) return;
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) {
+        GbtVoice *v = &p->v[ch];
+        if (v->active || v->queued < 0) continue;
+        v->song_row = v->queued; v->queued = GBT_LIVE_NONE;
+        v->chain_row = 0; v->phrase_row = 0; v->ticks_left = 0; v->groove_pos = 0;
+        v->hop = 0;
+        v->active = valid_chain(p->song, p->song->song[v->song_row][ch]);
+    }
+}
+
 void gbt_render(GbtPlayer *p, int16_t *out, int frames) {
     while (frames > 0) {
         if (p->tick_samples_left <= 0) {
+            live_starts(p);
             for (int ch = 0; ch < GBT_CHANNELS; ch++) tick_channel(p, ch);
             /* samples per tick = rate * 60 / (tempo * 24), remainder carried */
             uint32_t div = (uint32_t)p->tempo * 2;

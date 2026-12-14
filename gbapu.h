@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #define GB_CPU_HZ        4194304
+enum { GB_MODEL_DMG, GB_MODEL_CGB };
 #define GB_BLIP_PHASES   32      /* sub-sample positions of the step kernel */
 #define GB_BLIP_WIDTH    24      /* kernel taps (aliasing ~ -75 dB)            */
 #define GB_CHUNK         512     /* frames synthesised per internal pass      */
@@ -27,7 +28,8 @@ typedef struct {
     int length, length_en;           /* length counts DOWN to 0                */
     int timer, freq;
     int duty, duty_pos;              /* pulse                                  */
-    int vol, env_init, env_up, env_period, env_timer;
+    int vol, env_init, env_up, env_period, env_timer, env_stopped;
+    int triggered;                   /* set by every trigger (hook support)    */
     int sw_period, sw_down, sw_shift, sw_timer, sw_en, sw_shadow, sw_negated;
     int wave_pos, wave_shift, wave_sample;   /* wave                           */
     uint16_t lfsr;                   /* noise                                  */
@@ -43,6 +45,7 @@ typedef void (*GbWaveHook)(void *user, GbApu *apu);
 
 struct GbApu {
     GbChannel ch[4];
+    int model;                       /* GB_MODEL_DMG (default) or _CGB         */
     uint8_t regs[0x20];              /* last written FF10..FF2F                */
     uint8_t wave[16];                /* wave RAM FF30..FF3F                    */
     int power;
@@ -62,11 +65,16 @@ struct GbApu {
 /* Power on with sensible defaults (NR50=0x77, NR51=0xFF). */
 void    gb_apu_init(GbApu *apu, int sample_rate);
 void    gb_apu_write(GbApu *apu, uint16_t addr, uint8_t val);
-/* Reads return hardware values: unused bits read as 1, NR52 shows status. */
+/* Reads return hardware values: unused bits read as 1, NR52 shows status.
+ * CGB model also answers PCM12 (FF76) and PCM34 (FF77). */
 uint8_t gb_apu_read(const GbApu *apu, uint16_t addr);
 /* Render interleaved stereo 16-bit samples (frames = L/R pairs). */
 void    gb_apu_render(GbApu *apu, int16_t *out, int frames);
 /* Output gain, 1.0 = default (full mix reaches about -3 dBFS). */
 void    gb_apu_set_gain(GbApu *apu, float gain);
+/* DMG or CGB: output filter, power-off/length behaviour, PCM registers.
+ * Both models emulate "zombie mode": writing NRx2 while a channel plays
+ * changes its volume without a retrigger (used for click-free volume). */
+void    gb_apu_set_model(GbApu *apu, int model);
 
 #endif

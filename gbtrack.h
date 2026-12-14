@@ -14,7 +14,14 @@
  *            ~11.46 kHz. A kit instrument (instr.kit = kit number) plays
  *            on WAV; the note picks the sample: C-3 = slot 0, C#3 = 1 ...
  *            Kit notes ignore chain transpose; table transpose, finetune,
- *            P/V/L change the playback rate.
+ *            P/V/L change the playback rate. A second kit can be layered
+ *            (instr.kit2, mixed 50/50 like LSDJ).
+ *
+ * Volume changes from tables use the hardware's "zombie mode" (no retrigger,
+ * no click) when the instrument's envelope period is 0 (constant volume).
+ *
+ * Live mode: each channel loops its current song row (chain) and switches
+ * to a queued row at the end of the chain, like launching clips.
  *
  * Timing: one beat = 24 ticks, so tick rate = tempo * 24 / 60 Hz.
  * When a channel reaches an empty song row it loops back to the top of
@@ -28,6 +35,8 @@
  *         NRx2) / volume 0-3 wave P xx  pitch bend, signed, 1/64 semi/tick
  *   F xx  finetune, signed 1/256  R xy  retrigger every y ticks, vol -x
  *   G xx  groove                  S xx  PU1 sweep (NR10) / noise shape
+ *                                 Z xy  repeat this channel's last command
+ *                                       with param + random(0..x)(0..y)
  *   H xx  hop: phrase -> next     T xx  tempo (BPM)
  *         phrase at row xx;       V xy  vibrato speed x depth y
  *         table -> row xx         W xx  pulse duty 0-3 / wave index
@@ -35,6 +44,7 @@
 #ifndef GBTRACK_H
 #define GBTRACK_H
 #include <stdint.h>
+#include <stdio.h>
 #include "gbapu.h"
 
 enum { GBT_PU1, GBT_PU2, GBT_WAV, GBT_NOI, GBT_CHANNELS };
@@ -99,6 +109,10 @@ typedef struct {
     uint8_t noise_7bit;  /* noise: 1 = metallic 7-bit LFSR                   */
     uint8_t kit;         /* wave: kit number, or GBT_NONE for a wave instr   */
     uint8_t kit_loop;    /* kit: 1 = loop the sample                         */
+    uint8_t kit2;        /* kit: second kit layered on top, or GBT_NONE      */
+    int8_t  kit2_offset; /* kit: slot offset of the layered sample           */
+    uint8_t kit_grit;    /* kit: 1 = restart the channel every 32 samples    */
+                         /*      like a real DMG driver (adds ~358 Hz buzz)  */
 } GbtInstrument;
 
 typedef struct {
@@ -151,6 +165,15 @@ int  gbt_kit_load_wav(GbtSong *s, int kit, int slot, const char *path);
 /* Fill slots 0-7 with synthesised drums (GBT_KIT_KICK ...). */
 void gbt_kit_builtin(GbtSong *s, int kit);
 
+/* ---------------- song files (.s8 text, see gbtsong.c) ---------------- */
+int  gbt_song_write(const GbtSong *s, FILE *f);           /* 0 or -1     */
+int  gbt_song_save(const GbtSong *s, const char *path);   /* 0 or -1     */
+/* Parse/load replace the whole song. Return 0, -1 if the file can't be
+ * read, or the line number of the first error; `err` (may be NULL) gets a
+ * message like "line 12: bad phrase row". */
+int  gbt_song_parse(GbtSong *s, const char *text, char *err, int errlen);
+int  gbt_song_load(GbtSong *s, const char *path, char *err, int errlen);
+
 /* ---------------- playback ---------------- */
 typedef struct {
     int active, song_row, chain_row, phrase_row, hop, loops;
@@ -167,6 +190,9 @@ typedef struct {
     int table, table_row, table_tr, table_step, table_go;
     GbtStep delayed; int delay;
     int kit, kit_on, kit_pos, kit_start, kit_end, kit_loop, kit_last, kit_ramp, kit_done;
+    int kit2, kit2_on, kit2_pos, kit2_start, kit2_end, kit2_offset, kit_grit;
+    char last_cmd; int last_param;      /* for Z */
+    int queued;                         /* live mode: GBT_LIVE_* or row */
     int last_reg;                       /* last frequency/NR43 written */
 } GbtVoice;
 
@@ -174,13 +200,25 @@ typedef struct {
     GbApu apu;
     const GbtSong *song;
     GbtVoice v[GBT_CHANNELS];
-    int playing, tempo, nr51;
+    int playing, tempo, nr51, live;
+    uint32_t rng;
     int tick_samples_left;
     uint32_t tick_acc;
     uint8_t noise_map[128];             /* MIDI note -> NR43 shift/divisor */
 } GbtPlayer;
 
+#define GBT_LIVE_NONE (-1)              /* nothing queued                   */
+#define GBT_LIVE_STOP (-2)              /* stop the channel at chain end    */
+
 void gbt_init(GbtPlayer *p, const GbtSong *song, int sample_rate);
+void gbt_set_model(GbtPlayer *p, int model);      /* GB_MODEL_DMG / _CGB  */
+void gbt_seed(GbtPlayer *p, uint32_t seed);       /* random seed for Z    */
+/* Live mode on/off. While on, channels loop their song row. */
+void gbt_live(GbtPlayer *p, int on);
+/* Queue song row `row` (or GBT_LIVE_STOP) on a channel. A running channel
+ * switches at the end of its chain; a stopped one starts on the next
+ * phrase boundary of any running channel (or at once if none run). */
+void gbt_live_queue(GbtPlayer *p, int channel, int row);
 void gbt_play(GbtPlayer *p, int song_row);
 void gbt_stop(GbtPlayer *p);                       /* soft-kills all notes */
 void gbt_mute(GbtPlayer *p, int channel, int muted);

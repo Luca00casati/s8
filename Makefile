@@ -1,7 +1,7 @@
 CC     ?= cc
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 
-LIB_SRC = gbapu.c gbtrack.c demo.c
+LIB_SRC = gbapu.c gbtrack.c gbtsong.c demo.c
 LIB_HDR = gbapu.h gbtrack.h demo.h
 
 all: song play
@@ -21,7 +21,18 @@ miniaudio_impl.o: miniaudio_impl.c third_party/miniaudio.h
 song.wav: song
 	./song
 
-clean:
-	rm -f song play song.wav *.o
+# Tests also link without -lm, which checks the library stays libm-free.
+tests/run_tests: tests/test.c $(LIB_SRC) $(LIB_HDR)
+	$(CC) $(CFLAGS) -o $@ tests/test.c $(LIB_SRC)
 
-.PHONY: all clean
+test: tests/run_tests
+	./tests/run_tests
+
+# Re-record the demo render hashes after an intentional sound change.
+golden: tests/run_tests
+	./tests/run_tests --write-golden
+
+clean:
+	rm -f song play song.wav *.o tests/run_tests
+
+.PHONY: all clean test golden
