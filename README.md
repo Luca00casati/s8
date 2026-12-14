@@ -10,25 +10,25 @@ A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
   work: song → chains → phrases, instruments, tables, grooves, wave synth,
   sample drum kits, live mode.
 - **`.s8`**: a plain-text song format you can read, diff and write by hand.
-- **`s8`**: a terminal tracker editor: edit while the song plays.
+- **`editor`**: a terminal tracker editor: edit while the song plays.
 - **`play`**: a minimal real-time player with keyboard jamming.
 
 ## Build
 
 ```sh
-make          # builds ./s8, ./song and ./play
+make          # builds ./editor, ./song and ./play
 make test     # regression tests
 ```
 
 The library itself (`gbapu.c gbtrack.c gbtsong.c`) has no dependencies, not
-even libm. `s8` and `play` link miniaudio (vendored in `third_party/`), which
+even libm. `editor` and `play` link miniaudio (vendored in `third_party/`), which
 needs `-lpthread -lm -ldl`.
 
-## Tracker (`./s8`)
+## Tracker editor (`./editor`)
 
 ```sh
-./s8 mysong.s8     # open, or create if it doesn't exist
-./s8               # start from the built-in demo
+./editor mysong.s8     # open, or create if it doesn't exist
+./editor               # start from the built-in demo
 ```
 
 A full-screen terminal tracker (80x24 or larger, any ANSI terminal) with

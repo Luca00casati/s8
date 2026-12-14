@@ -1,6 +1,6 @@
-/* tracker.c - s8: an LSDJ-style tracker editor in the terminal.
+/* editor.c - the s8 tracker editor: LSDJ-style, in the terminal.
  *
- *   ./s8 [song.s8]          (no file: starts from the built-in demo)
+ *   ./editor [song.s8]          (no file: starts from the built-in demo)
  *
  * Screens: SONG CHAIN PHRASE INSTR TABLE GROOVE WAVE KIT PROJECT.
  * Press ? inside the editor for all keys. Plain ANSI terminal, 80x24 min.
@@ -1163,7 +1163,7 @@ static void draw_panel(int x, int top) {
 
 static void draw_help(void) {
     static const char *const L[] = {
-        "s8 keys (any key closes)",
+        "editor keys (any key closes)",
         "",
         "Tab / Shift-Tab   next / previous screen     Enter  open item under cursor",
         "Esc               back                       < > or Ctrl-Left/Right  item -/+",
@@ -1190,7 +1190,7 @@ static void draw_help(void) {
 static void draw(void) {
     screen_size();
     if (W < 80 || H < 24) {
-        putf(0, 0, A_WARN, "s8 needs an 80x24 terminal (now %dx%d)", W, H);
+        putf(0, 0, A_WARN, "editor needs an 80x24 terminal (now %dx%d)", W, H);
         flush_screen();
         return;
     }
@@ -1249,9 +1249,9 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cgb")) cgb = 1;
         else if (argv[i][0] != '-' && !file) file = argv[i];
-        else { fprintf(stderr, "usage: s8 [song.s8] [--cgb]\n"); return 2; }
+        else { fprintf(stderr, "usage: editor [song.s8] [--cgb]\n"); return 2; }
     }
-    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) { fprintf(stderr, "s8 needs a terminal\n"); return 1; }
+    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) { fprintf(stderr, "editor needs a terminal\n"); return 1; }
 
     gbt_song_init(&defsong);
     if (file) {

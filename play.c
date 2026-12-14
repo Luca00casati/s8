@@ -1,6 +1,6 @@
 /* play.c - real-time playback through miniaudio, with a small keyboard
  * interface for muting channels, live mode and jamming over the song.
- * (For editing songs, use the tracker: ./s8)
+ * (For editing songs, use the tracker: ./editor)
  *
  * Build: make play
  * Run:   ./play [song.s8] [--cgb] [--seconds N]

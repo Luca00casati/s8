@@ -4,7 +4,7 @@ CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
 LIB_SRC = gbapu.c gbtrack.c gbtsong.c demo.c
 LIB_HDR = gbapu.h gbtrack.h demo.h
 
-all: song play s8
+all: song play editor
 
 # Offline WAV renderer. No -lm: the sound library does not use libm.
 song: song.c $(LIB_SRC) $(LIB_HDR)
@@ -15,8 +15,8 @@ play: play.c s8audio.o miniaudio_impl.o $(LIB_SRC) $(LIB_HDR)
 	$(CC) $(CFLAGS) -o $@ play.c s8audio.o miniaudio_impl.o $(LIB_SRC) -lpthread -lm -ldl
 
 # Tracker editor. s8audio.c uses C11 atomics for the lock-free audio bridge.
-s8: tracker.c s8audio.o miniaudio_impl.o $(LIB_SRC) $(LIB_HDR)
-	$(CC) $(CFLAGS) -o $@ tracker.c s8audio.o miniaudio_impl.o $(LIB_SRC) -lpthread -lm -ldl
+editor: editor.c s8audio.o miniaudio_impl.o $(LIB_SRC) $(LIB_HDR)
+	$(CC) $(CFLAGS) -o $@ editor.c s8audio.o miniaudio_impl.o $(LIB_SRC) -lpthread -lm -ldl
 
 s8audio.o: s8audio.c s8audio.h $(LIB_HDR) third_party/miniaudio.h
 	$(CC) $(subst -std=c99,-std=c11,$(CFLAGS)) -c -o $@ s8audio.c
@@ -40,6 +40,6 @@ golden: tests/run_tests
 	./tests/run_tests --write-golden
 
 clean:
-	rm -f song play s8 song.wav *.o tests/run_tests
+	rm -f song play editor song.wav *.o tests/run_tests
 
 .PHONY: all clean test golden
