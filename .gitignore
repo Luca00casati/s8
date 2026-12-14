@@ -16,3 +16,4 @@ tests/romtest
 tests/roms/
 /gbs
 tests_tmp.*
+tests/fuzz

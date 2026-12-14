@@ -23,6 +23,9 @@ jobs:
       - name: Unit, accuracy and C++ tests
         run: ./nob test
 
+      - name: Fuzz every parser under AddressSanitizer + UBSan
+        run: ./nob fuzz
+
       - name: blargg's test ROMs on the emulated CPU
         run: |
           ./nob fetch-roms

@@ -287,8 +287,13 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 ## Tests
 
 Every push is built and tested on Linux and macOS by GitHub Actions
-(`.github/workflows/ci.yml`): the build, `./nob test`, blargg's ROMs and an
-install. Builds use `-ffp-contract=off`, so floating-point results (and
+(`.github/workflows/ci.yml`): the build, `./nob test`, a fuzzing run,
+blargg's ROMs and an install.
+
+`./nob fuzz [SCALE]` feeds about 20,000 malformed inputs (times SCALE) to
+every parser (`.s8`, `.m3u`, `.gbs`, ROMs, `.vgm`/`.vgz`, gzip, MIDI, `.wav`,
+speech) under AddressSanitizer and UndefinedBehaviorSanitizer. It is
+deterministic, so any failure reproduces. Builds use `-ffp-contract=off`, so floating-point results (and
 the rendered-audio checksums) are the same with GCC and Clang.
 
 `./nob romtest` runs blargg's test ROMs on the emulated machine (fetch them

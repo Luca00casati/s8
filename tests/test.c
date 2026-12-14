@@ -441,6 +441,8 @@ static void test_m3u(void) {
     CHECK(e[1].track == 12 && e[1].time_ms == 3723500 && e[1].fade_ms == 5250, "m3u: decimal track, h:mm:ss.f");
     CHECK(e[2].track == 31 && e[2].time_ms == -1 && e[2].fade_ms == -1, "m3u: $hex track, no times");
     CHECK(m3u_time_ms("1:xx") == -1 && m3u_time_ms("") == -1 && m3u_time_ms("90") == 90000, "m3u time parsing");
+    CHECK(m3u_time_ms("5050505050505050565") == -1 && m3u_time_ms("99999:99:99") == -1,
+          "m3u: absurd times are rejected (found by the fuzzer: integer overflow)");
 }
 
 static void gen_text(unsigned char *out, int n, int seed) {    /* same as the vector generator */

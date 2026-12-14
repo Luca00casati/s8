@@ -11,7 +11,10 @@ int m3u_time_ms(const char *s) {
     for (;;) {
         if (*s < '0' || *s > '9') return -1;
         long v = 0;
-        while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+        while (*s >= '0' && *s <= '9') {
+            v = v * 10 + (*s++ - '0');
+            if (v > 9999999) return -1;               /* implausible: no overflow below */
+        }
         if (n == 3) return -1;
         parts[n++] = v;
         if (*s == ':') { s++; continue; }
@@ -28,9 +31,9 @@ int m3u_time_ms(const char *s) {
     }
     while (*s == ' ') s++;
     if (*s) return -1;
-    long sec = 0;
+    long long sec = 0;                                /* at most ~9999999 h: fits */
     for (int i = 0; i < n; i++) sec = sec * 60 + parts[i];
-    long total = sec * 1000 + ms;
+    long long total = sec * 1000 + ms;
     return total > 0x7FFFFFFF ? -1 : (int)total;
 }
 

@@ -9,6 +9,8 @@
  *                   ./nob clean
  *                   ./nob fetch-roms       download blargg's test ROMs (needs curl)
  *                   ./nob romtest          run the ROMs in tests/roms on the CPU
+ *                   ./nob fuzz [SCALE]     malformed input to every parser, under
+ *                                          AddressSanitizer + UBSan
  * nob rebuilds itself when nob.c changes. CC and CXX are honoured.
  */
 #define NOB_IMPLEMENTATION
@@ -256,10 +258,21 @@ static bool rom_tests(Cmd *cmd) {
     return passed == ran;
 }
 
+/* every parser under the sanitizers, built straight from the sources */
+static bool fuzz(Cmd *cmd, const char *scale) {
+    cmd_append(cmd, cc(), "-std=c99", "-O1", "-g", "-fno-omit-frame-pointer",
+               "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+               "-o", "tests/fuzz", "tests/fuzz.c", "demo.c");
+    for (size_t i = 0; i < ARRAY_LEN(LIB_SRC); i++) cmd_append(cmd, LIB_SRC[i]);
+    if (!cmd_run(cmd)) return false;
+    cmd_append(cmd, "./tests/fuzz", scale);
+    return cmd_run(cmd);
+}
+
 static void clean(void) {
     static const char *files[] = {
         "song", "play", "editor", "gbs", "song.wav", LIB, "demo.o", "s8audio.o", "miniaudio_impl.o",
-        "tests/run_tests", "tests/run_accuracy", "tests/romtest", "tests/cxx_check" };
+        "tests/run_tests", "tests/run_accuracy", "tests/romtest", "tests/cxx_check", "tests/fuzz" };
     for (size_t i = 0; i < ARRAY_LEN(files); i++) if (file_exists(files[i]) == 1) delete_file(files[i]);
     for (size_t i = 0; i < ARRAY_LEN(LIB_SRC); i++) {
         const char *o = obj_of(LIB_SRC[i]);
@@ -268,7 +281,7 @@ static void clean(void) {
 }
 
 static int usage(const char *prog) {
-    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest]\n"
+    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest | fuzz [N]]\n"
                     "       install/uninstall options: --prefix DIR (default /usr/local), --destdir DIR\n", prog);
     return 2;
 }
@@ -277,7 +290,8 @@ int main(int argc, char **argv) {
     NOB_GO_REBUILD_URSELF_PLUS(argc, argv, "third_party/nob.h");
     const char *prog = shift(argv, argc);
     const char *what = argc > 0 ? shift(argv, argc) : "build";
-    const char *prefix = "/usr/local", *destdir = "";
+    const char *prefix = "/usr/local", *destdir = "", *argc_rest = NULL;
+    if (!strcmp(what, "fuzz") && argc > 0) argc_rest = shift(argv, argc);    /* ./nob fuzz SCALE */
     while (argc > 0) {
         const char *opt = shift(argv, argc);
         if (!strcmp(opt, "--prefix") && argc > 0) prefix = shift(argv, argc);
@@ -298,6 +312,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "clean")) { clean(); ok = true; }
     else if (!strcmp(what, "fetch-roms")) ok = fetch_roms(&cmd);
     else if (!strcmp(what, "romtest")) ok = rom_tests(&cmd);
+    else if (!strcmp(what, "fuzz")) ok = fuzz(&cmd, argc_rest ? argc_rest : "1");
     else return usage(prog);
     return ok ? 0 : 1;
 }
