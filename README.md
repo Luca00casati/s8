@@ -53,7 +53,8 @@ for every key; the essentials:
 | `Space` | play from the song cursor row / stop; on CHAIN or PHRASE: loop just that chain or phrase |
 | `F9` or `Ctrl-F` | follow: the cursor tracks the playing row, screens show what plays |
 | `F1`-`F4`, `F5`, `F6` | mute a channel, live mode, stop |
-| `Ctrl-S`, `Ctrl-W`, `Ctrl-O`, `Ctrl-E`, `Ctrl-Q` | save, save as, open, export .wav, quit |
+| `Ctrl-S`, `Ctrl-W`, `Ctrl-O`, `Ctrl-Q` | save, save as, open, quit |
+| `Ctrl-E`, `Ctrl-T` | export .wav, export stems (one .wav per channel) |
 
 Block selection works on the SONG, CHAIN, PHRASE, TABLE, GROOVE and WAVE
 screens. `Ctrl-V` pastes the last thing copied: a block lands at the cursor
@@ -77,6 +78,7 @@ thread as small patches through a lock-free queue (`s8audio.c`).
 ./song                         # render the built-in demo to song.wav
 ./song --save-demo demo.s8     # write the demo as an editable .s8 file
 ./song demo.s8 out.wav         # render a .s8 file (--cgb, --loops N)
+./song --stems demo.s8 out.wav # also out_pu1/pu2/wav/noi.wav, one per channel
 ./play demo.s8                 # just play, with jamming (--cgb, --seconds N)
 ```
 

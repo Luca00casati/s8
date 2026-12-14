@@ -247,4 +247,14 @@ void gbt_render(GbtPlayer *p, int16_t *out, int frames);
 /* How many times every active channel has looped its song block. */
 int  gbt_loops(const GbtPlayer *p);
 
+/* ---------------- offline rendering ---------------- */
+/* Render a song from row 0 for `loops` passes plus a 1 s release, with
+ * only the channels in `channel_mask` audible (bit n = channel n; 0xF =
+ * the full mix). *pcm gets interleaved stereo int16 (free() it). Returns
+ * the number of frames, or -1 on error. Capped at 10 minutes. */
+int  gbt_render_song(const GbtSong *s, int rate, int model, int loops,
+                     unsigned channel_mask, int16_t **pcm);
+/* Write interleaved stereo int16 as a .wav file. Returns 0 or -1. */
+int  gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate);
+
 #endif

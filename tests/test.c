@@ -270,6 +270,26 @@ static void test_kit_edit(void) {
     CHECK(!strcmp(k->name[2], "HAT"), "names are upper-cased, max 3 chars (%s)", k->name[2]);
 }
 
+static void test_stems(void) {
+    demo_song(&song);
+    int16_t *mix, *st[GBT_CHANNELS];
+    int n = gbt_render_song(&song, 22050, GB_MODEL_DMG, 1, 0xF, &mix), ok = n > 0;
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) {
+        int m = gbt_render_song(&song, 22050, GB_MODEL_DMG, 1, 1u << ch, &st[ch]);
+        ok &= m == n;
+    }
+    CHECK(ok, "stems have the mix's length (%d frames)", n);
+    int worst = 0;
+    for (int i = 0; ok && i < 2 * n; i++) {
+        int d = mix[i] - (st[0][i] + st[1][i] + st[2][i] + st[3][i]);
+        if (d < 0) d = -d;
+        if (d > worst) worst = d;
+    }
+    CHECK(ok && worst <= 4, "stems sum to the mix (max error %d)", worst);
+    free(mix);
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) free(st[ch]);
+}
+
 /* ---------------- song format ---------------- */
 static void test_song_format(void) {
     demo_song(&song);
@@ -328,7 +348,7 @@ int main(int argc, char **argv) {
     if (!write_golden) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
-        test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit();
+        test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB);
     const char *golden = "tests/golden.txt";

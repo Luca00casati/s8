@@ -973,6 +973,65 @@ static void live_starts(GbtPlayer *p) {
     }
 }
 
+int gbt_render_song(const GbtSong *s, int rate, int model, int loops,
+                    unsigned mask, int16_t **pcm) {
+    *pcm = NULL;
+    if (rate <= 0 || loops < 1) return -1;
+    GbtPlayer *p = malloc(sizeof *p);
+    if (!p) return -1;
+    gbt_init(p, s, rate);
+    gbt_set_model(p, model);
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) if (!(mask >> ch & 1)) gbt_mute(p, ch, 1);
+    const int chunk = 1024, max = rate * 600;
+    int cap = rate * 8, n = 0, tail = -1;
+    int16_t *buf = malloc((size_t)cap * 4);
+    /* muting and the model change the DC level: let the output filter
+       settle before the song starts, so stems start clean and sum to the mix */
+    for (int i = 0; buf && i < rate / chunk / 4 + 1; i++) gbt_render(p, buf, chunk);
+    gbt_play(p, 0);
+    while (buf) {
+        if (tail < 0 && (gbt_loops(p) >= loops || n >= max)) { gbt_stop(p); tail = rate; }
+        if (tail == 0) break;
+        int len = tail > 0 && tail < chunk ? tail : chunk;
+        if (n + len > cap) {
+            cap *= 2;
+            int16_t *nb = realloc(buf, (size_t)cap * 4);
+            if (!nb) { free(buf); buf = NULL; break; }
+            buf = nb;
+        }
+        gbt_render(p, buf + 2 * n, len);
+        n += len;
+        if (tail > 0) tail -= len;
+    }
+    free(p);
+    if (!buf) return -1;
+    *pcm = buf;
+    return n;
+}
+
+int gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    uint8_t h[44];
+    uint32_t data = (uint32_t)frames * 4;
+    #define LE32(o, v) do { uint32_t v_ = (v); h[o] = (uint8_t)v_; h[o+1] = (uint8_t)(v_ >> 8); \
+                            h[o+2] = (uint8_t)(v_ >> 16); h[o+3] = (uint8_t)(v_ >> 24); } while (0)
+    #define LE16(o, v) do { h[o] = (uint8_t)(v); h[o+1] = (uint8_t)((v) >> 8); } while (0)
+    memcpy(h, "RIFF", 4); LE32(4, 36 + data); memcpy(h + 8, "WAVEfmt ", 8);
+    LE32(16, 16); LE16(20, 1); LE16(22, 2); LE32(24, (uint32_t)rate); LE32(28, (uint32_t)rate * 4);
+    LE16(32, 4); LE16(34, 16); memcpy(h + 36, "data", 4); LE32(40, data);
+    #undef LE32
+    #undef LE16
+    int ok = fwrite(h, 1, 44, f) == 44;
+    for (int i = 0; ok && i < frames * 2; i++) {          /* little-endian samples */
+        uint16_t u = (uint16_t)pcm[i];
+        uint8_t b[2] = { (uint8_t)u, (uint8_t)(u >> 8) };
+        ok = fwrite(b, 1, 2, f) == 2;
+    }
+    if (fclose(f)) ok = 0;
+    return ok ? 0 : -1;
+}
+
 void gbt_render(GbtPlayer *p, int16_t *out, int frames) {
     while (frames > 0) {
         if (p->tick_samples_left <= 0) {

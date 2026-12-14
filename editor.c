@@ -233,7 +233,7 @@ static const int SCR_ITEMS[SCR_COUNT] = {           /* item count per screen */
     GBT_NUM_GROOVES, GBT_NUM_WAVES, GBT_NUM_KITS, 0 };
 static const char *const CH_NAME[GBT_CHANNELS] = { "PU1", "PU2", "WAV", "NOI" };
 
-enum { P_NONE, P_OPEN, P_SAVE, P_EXPORT, P_KITWAV, P_KITNAME };
+enum { P_NONE, P_OPEN, P_SAVE, P_EXPORT, P_STEMS, P_KITWAV, P_KITNAME };
 
 static GbtSong song;                      /* the song being edited (UI thread) */
 static GbtSong defsong;                   /* defaults, to find unused items   */
@@ -606,37 +606,36 @@ static void open_link(const Cell *c) {
 /* ======================================================================
  * file actions
  * ==================================================================== */
-static void write_wav(const char *path, const int16_t *pcm, int frames) {
-    FILE *f = fopen(path, "wb");
-    if (!f) { message(1, "cannot write %s", path); return; }
-    uint32_t data = (uint32_t)frames * 4, v32;
-    uint16_t v16;
-    fwrite("RIFF", 1, 4, f); v32 = 36 + data; fwrite(&v32, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f);
-    v32 = 16; fwrite(&v32, 4, 1, f); v16 = 1; fwrite(&v16, 2, 1, f); v16 = 2; fwrite(&v16, 2, 1, f);
-    v32 = RATE; fwrite(&v32, 4, 1, f); v32 = RATE * 4; fwrite(&v32, 4, 1, f);
-    v16 = 4; fwrite(&v16, 2, 1, f); v16 = 16; fwrite(&v16, 2, 1, f);
-    fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
-    fwrite(pcm, 4, (size_t)frames, f);
-    fclose(f);
+/* render with only the channels in mask audible; returns seconds or -1 */
+static double export_one(const char *path, unsigned mask) {
+    int16_t *pcm;
+    int n = gbt_render_song(&song, RATE, ed.model, 1, mask, &pcm);
+    if (n < 0) { message(1, "out of memory"); return -1; }
+    int r = gbt_write_wav(path, pcm, n, RATE);
+    free(pcm);
+    if (r) { message(1, "cannot write %s", path); return -1; }
+    return (double)n / RATE;
 }
 
 static void export_wav(const char *path) {
-    static GbtPlayer p;
-    const int max = RATE * 600, chunk = 512;
-    int16_t *pcm = malloc((size_t)max * 4);
-    if (!pcm) { message(1, "out of memory"); return; }
-    gbt_init(&p, &song, RATE);
-    gbt_set_model(&p, ed.model);
-    gbt_play(&p, 0);
-    int pos = 0;
-    while (gbt_loops(&p) < 1 && pos + chunk <= max) { gbt_render(&p, pcm + 2 * pos, chunk); pos += chunk; }
-    gbt_stop(&p);
-    int tail = RATE < max - pos ? RATE : max - pos;
-    gbt_render(&p, pcm + 2 * pos, tail);
-    pos += tail;
-    write_wav(path, pcm, pos);
-    free(pcm);
-    if (!ed.msg_warn) message(0, "exported %s (%.1f s)", path, (double)pos / RATE);
+    double sec = export_one(path, 0xF);
+    if (sec >= 0) message(0, "exported %s (%.1f s)", path, sec);
+}
+
+/* base.wav -> base_pu1.wav, base_pu2.wav, base_wav.wav, base_noi.wav */
+static void export_stems(const char *path) {
+    static const char *const NAME[GBT_CHANNELS] = { "pu1", "pu2", "wav", "noi" };
+    char base[512];
+    snprintf(base, sizeof base, "%s", path);
+    size_t len = strlen(base);
+    if (len > 4 && !strcmp(base + len - 4, ".wav")) base[len - 4] = 0;
+    double sec = 0;
+    for (int ch = 0; ch < GBT_CHANNELS && sec >= 0; ch++) {
+        char p[600];
+        snprintf(p, sizeof p, "%s_%s.wav", base, NAME[ch]);
+        sec = export_one(p, 1u << ch);
+    }
+    if (sec >= 0) message(0, "exported %s_pu1/pu2/wav/noi.wav (%.1f s each)", base, sec);
 }
 
 static void save_to(const char *path) {
@@ -685,6 +684,7 @@ static void prompt_key(int k) {
     case P_OPEN:   open_file(s); break;
     case P_SAVE:   save_to(s); break;
     case P_EXPORT: export_wav(s); break;
+    case P_STEMS:  export_stems(s); break;
     case P_KITWAV: {
         int kit = ed.item[SCR_KIT], slot = ed.row[SCR_KIT];
         if (gbt_kit_load_wav(&song, kit, slot, s)) message(1, "cannot load %s (PCM .wav? kit full?)", s);
@@ -1144,6 +1144,7 @@ static void handle_key(int k) {
     case CTRL('W'): start_prompt(P_SAVE, "save as: ", ed.path[0] ? ed.path : "song.s8"); break;
     case CTRL('O'): start_prompt(P_OPEN, "open: ", ed.path); break;
     case CTRL('E'): start_prompt(P_EXPORT, "export .wav: ", "song.wav"); break;
+    case CTRL('T'): start_prompt(P_STEMS, "export stems, base name: ", "song.wav"); break;
     case CTRL('Z'): undo(0); break;
     case CTRL('Y'): undo(1); break;
     case CTRL('Q'):
@@ -1322,6 +1323,7 @@ static void draw_project(int top) {
     putf(1, top + 3, A_DIM, "file     %s%s", ed.path[0] ? ed.path : "(not saved)", ed.dirty ? " *" : "");
     put(1, top + 5, A_DIM, "Ctrl-S save   Ctrl-W save as");
     put(1, top + 6, A_DIM, "Ctrl-O open   Ctrl-E export .wav");
+    put(1, top + 7, A_DIM, "Ctrl-T export stems (one .wav per channel)");
 }
 
 static void draw_panel(int x, int top) {
@@ -1399,7 +1401,7 @@ static void draw_help(void) {
         "F5       live mode: Space queues the cursor row on a channel, Ctrl-Space on all",
         "F6       stop          F9 or Ctrl-F  follow playback with the cursor",
         "",
-        "Ctrl-S save   Ctrl-W save as   Ctrl-O open   Ctrl-E export .wav   Ctrl-Q quit",
+        "Ctrl-S save  Ctrl-W save as  Ctrl-O open  Ctrl-E export .wav  Ctrl-T stems  Ctrl-Q quit",
         "WAVE: Up/Down change sample, s t w q = sine triangle saw square",
         "KIT: Enter load .wav, n name, p preview, Del remove, b built-in, x clear kit",
     };
