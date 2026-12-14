@@ -2,7 +2,7 @@
  * interface for muting channels, live mode and jamming over the song.
  * (For editing songs, use the tracker: ./editor)
  *
- * Build: make play
+ * Build: ./nob
  * Run:   ./play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]]
  *        (no file = built-in demo; --seconds = no UI, just play N seconds)
  *

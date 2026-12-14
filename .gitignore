@@ -9,3 +9,5 @@ tests/cxx_check
 *.o
 # rendered audio / scratch files
 *.wav
+/nob
+/nob.old

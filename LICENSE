@@ -25,3 +25,6 @@ For more information, please refer to <https://unlicense.org/>
 
 third_party/miniaudio.h is by David Reid and is separately available
 under public domain or MIT No Attribution (see the end of that file).
+
+third_party/nob.h is by Alexey Kutepov (tsoding), separately available
+under public domain or MIT (see the end of that file).

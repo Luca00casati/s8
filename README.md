@@ -15,13 +15,19 @@ A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
 
 ## Build
 
+The build script is [nob](https://github.com/tsoding/nob.h): a C program,
+so all you need is a C compiler.
+
 ```sh
-make          # builds ./editor, ./song and ./play
-make test     # regression tests
+cc -o nob nob.c   # once; nob rebuilds itself when nob.c changes
+./nob             # builds libs8.a, ./editor, ./song and ./play
+./nob test        # all tests
+./nob clean
 ```
 
-The library itself (`gbapu.c gbtrack.c gbtsong.c`) has no dependencies, not
-even libm. `editor` and `play` link miniaudio (vendored in `third_party/`), which
+Builds are incremental and compile in parallel; `CC` and `CXX` are honoured.
+The library itself (`gbapu.c gbtrack.c gbtsong.c midi.c`) has no
+dependencies, not even libm. `editor` and `play` link miniaudio (vendored in `third_party/`), which
 needs `-lpthread -lm -ldl`.
 
 ## Tracker editor (`./editor`)
@@ -148,8 +154,8 @@ The engine builds as a static library with no dependencies (not even
 libm), usable from C or C++:
 
 ```sh
-make lib                                    # libs8.a
-make install PREFIX=/usr/local              # include/s8/*.h, lib/libs8.a, s8.pc
+./nob                                       # libs8.a
+./nob install --prefix /usr/local           # include/s8/*.h, lib/libs8.a, s8.pc
 cc app.c $(pkg-config --cflags --libs s8)   # then #include <s8/gbtrack.h>
 ```
 
@@ -176,14 +182,14 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 
 ## Tests
 
-`make test` runs two suites. `tests/accuracy.c` ports the cases of blargg's
+`./nob test` runs three suites (the third checks the headers from C++). `tests/accuracy.c` ports the cases of blargg's
 `dmg_sound` test ROMs (registers, length counters, trigger, sweep, overflow,
 frame-sequencer timing, power) to the APU, plus duty, noise, wave and
 envelope checks. `tests/test.c` checks registers, power and length behaviour, zombie mode, CGB
 PCM registers, pitch accuracy, table volume, kits (plain, grit, layered),
 the WAV loader, the Z command, live mode, the song format (round trip and
 error lines) and a checksum of the rendered demo. After an intentional
-change to the sound, run `make golden` to re-record the checksum.
+change to the sound, run `./nob golden` to re-record the checksum.
 
 ## License
 

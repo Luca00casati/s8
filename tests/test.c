@@ -1,7 +1,7 @@
-/* tests/test.c - regression tests. Run with `make test`.
+/* tests/test.c - regression tests. Run with `./nob test`.
  *
  * The last test hashes the rendered demo song and compares it with
- * tests/golden.txt. If you change the sound on purpose, run `make golden`.
+ * tests/golden.txt. If you change the sound on purpose, run `./nob golden`.
  * (The hash assumes the same float behaviour as the machine that wrote it;
  * other compilers/CPUs may need their own golden.)
  */
@@ -412,7 +412,7 @@ int main(int argc, char **argv) {
     FILE *f = fopen(golden, "r");
     int have = f && fscanf(f, "%X %X", &gd, &gc) == 2;
     if (f) fclose(f);
-    CHECK(have, "read %s (run `make golden`)", golden);
+    CHECK(have, "read %s (run `./nob golden`)", golden);
     if (have) {
         CHECK(dmg == gd, "demo render (DMG) %08X, golden %08X", dmg, gd);
         CHECK(cgb == gc, "demo render (CGB) %08X, golden %08X", cgb, gc);
