@@ -3,11 +3,16 @@
  *   ./gbs FILE.gbs [track]                  play live (space: pause, n/p: next/prev,
  *                                           q: quit)
  *   ./gbs LIST.m3u [entry]                  play a playlist: each entry for its
- *                                           length, faded out, then the next
+ *                                           length, faded out, then the next.
+ *                                           A one-track .m3u (as in most rips)
+ *                                           plays the whole folder from there.
+ *   ./gbs FOLDER                            play all the .m3u files in a folder
  *   ... -o out.wav [-s N]                   render instead (one track/entry;
  *                                           -s seconds, default: entry length
  *                                           or 120)
  *   --cgb                                   run as a Game Boy Color
+ *   --lowcut HZ                             bass cut (default 90, like common
+ *                                           players and rips; 0 = raw chip)
  *
  * Tracks and entries are numbered from 1, like most players.
  */
@@ -23,6 +28,9 @@
 #include <termios.h>
 #include <unistd.h>
 #include <sys/select.h>
+#include <math.h>
+#include <sys/stat.h>
+#include <dirent.h>
 
 #define MA_NO_DECODING
 #define MA_NO_ENCODING
@@ -34,7 +42,10 @@
 
 #define RATE 44100
 #define MAX_ENTRIES 512
-#define DEFAULT_SECONDS 120
+#define DEFAULT_SECONDS 150             /* tracks without a length */
+#define DEFAULT_FADE    8
+#define SILENCE_SECONDS 3               /* this much silence ends a track */
+#define SILENCE_LEVEL   64
 
 /* ---------------- what to play ---------------- */
 static M3uEntry entries[MAX_ENTRIES];
@@ -49,6 +60,8 @@ static GbSys sys;
 static long long pos, play_frames, fade_frames; /* play_frames < 0: forever */
 static atomic_llong pos_pub;
 static atomic_int finished, paused;
+static long long silent_frames;
+static double lowcut_hz = 90, lc_a, lc_x[2], lc_y[2];   /* one-pole high-pass */
 static char cur_title[160];
 
 /* clear-line prefix, only when writing to a terminal */
@@ -110,8 +123,8 @@ static int load_entry(int i, int seconds_override) {
     else if (e->time_ms >= 0) {
         play_frames = (long long)e->time_ms * RATE / 1000;
         fade_frames = e->fade_ms > 0 ? (long long)e->fade_ms * RATE / 1000 : 0;
-    } else if (is_playlist) { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = 0; }
-    else { play_frames = -1; fade_frames = 0; }                /* single file: until you move on */
+    } else { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = (long long)DEFAULT_FADE * RATE; }
+    silent_frames = 0;
     char raw[200];
     if (is_playlist && e->title[0]) snprintf(raw, sizeof raw, "%s", e->title);
     else snprintf(raw, sizeof raw, "%s - track %d", sys.gbs.title, track + 1);
@@ -123,6 +136,13 @@ static int load_entry(int i, int seconds_override) {
 /* render the next block of the current entry, with the fade-out */
 static void render(int16_t *out, int frames) {
     gb_sys_run(&sys, out, frames);
+    if (lowcut_hz > 0)                                  /* bass cut */
+        for (int i = 0; i < 2 * frames; i++) {
+            int ch = i & 1;
+            double x = out[i], y = lc_a * (lc_y[ch] + x - lc_x[ch]);
+            lc_x[ch] = x; lc_y[ch] = y;
+            out[i] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
+        }
     if (play_frames >= 0) {
         long long end = play_frames + fade_frames;
         for (int i = 0; i < frames; i++) {
@@ -134,6 +154,12 @@ static void render(int16_t *out, int frames) {
         }
         if (pos + frames >= end) atomic_store(&finished, 1);
     }
+    for (int i = 0; i < frames; i++) {              /* long silence: the track is over */
+        int l = out[2 * i], r = out[2 * i + 1];
+        if (l > SILENCE_LEVEL || l < -SILENCE_LEVEL || r > SILENCE_LEVEL || r < -SILENCE_LEVEL) silent_frames = 0;
+        else silent_frames++;
+    }
+    if (silent_frames >= (long long)SILENCE_SECONDS * RATE) atomic_store(&finished, 1);
     pos += frames;
     atomic_store(&pos_pub, pos);
 }
@@ -182,8 +208,45 @@ static void show(int i, int live) {
     fflush(stdout);
 }
 
+static int name_cmp(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* All the .m3u files of a folder, in name order, as one playlist. Returns
+   the index of the first entry of `first` (a file name in the folder), or
+   0; -1 if the folder has no playlists. */
+static int load_album(const char *dir, const char *first) {
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    char *names[MAX_ENTRIES];
+    int n = 0;
+    for (struct dirent *de; (de = readdir(d)) && n < MAX_ENTRIES; ) {
+        size_t l = strlen(de->d_name);
+        if (l > 4 && (!strcmp(de->d_name + l - 4, ".m3u") || !strcmp(de->d_name + l - 4, ".M3U")))
+            names[n++] = strdup(de->d_name);
+    }
+    closedir(d);
+    if (!n) return -1;
+    qsort(names, (size_t)n, sizeof *names, name_cmp);
+    int start = 0;
+    n_entries = 0;
+    for (int i = 0; i < n; i++) {
+        char path[2048];
+        snprintf(path, sizeof path, "%s%s", base_dir, names[i]);
+        long size;
+        char *text = (char *)read_file(path, &size);
+        if (first && !strcmp(names[i], first)) start = n_entries;
+        if (text) {
+            n_entries += m3u_parse(text, entries + n_entries, MAX_ENTRIES - n_entries);
+            free(text);
+        }
+        free(names[i]);
+    }
+    return n_entries ? start : -1;
+}
+
 static int usage(void) {
-    fprintf(stderr, "usage: gbs FILE.gbs|LIST.m3u [track|entry] [-o out.wav [-s seconds]] [--cgb]\n");
+    fprintf(stderr, "usage: gbs FILE.gbs|LIST.m3u|FOLDER [track|entry] [-o out.wav [-s seconds]] [--cgb] [--lowcut HZ]\n");
     return 2;
 }
 
@@ -194,15 +257,24 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) seconds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
+        else if (!strcmp(argv[i], "--lowcut") && i + 1 < argc) lowcut_hz = atof(argv[++i]);
         else if (argv[i][0] != '-' && !file) file = argv[i];
         else if (argv[i][0] != '-' && start < 0) start = atoi(argv[i]) - 1;
         else return usage();
     }
     if (!file) return usage();
+    if (lowcut_hz > 0) lc_a = exp(-2 * M_PI * lowcut_hz / RATE);
 
     size_t fl = strlen(file);
-    is_playlist = fl > 4 && (!strcmp(file + fl - 4, ".m3u") || !strcmp(file + fl - 4, ".M3U"));
-    if (is_playlist) {
+    struct stat stt;
+    int is_dir = stat(file, &stt) == 0 && S_ISDIR(stt.st_mode);
+    is_playlist = is_dir || (fl > 4 && (!strcmp(file + fl - 4, ".m3u") || !strcmp(file + fl - 4, ".M3U")));
+    if (is_dir) {                                /* a folder: all its playlists */
+        snprintf(base_dir, sizeof base_dir, "%s%s", file, file[fl - 1] == '/' ? "" : "/");
+        int first = load_album(base_dir, NULL);
+        if (first < 0) { fprintf(stderr, "%s: no .m3u playlists with GBS entries\n", file); return 1; }
+        if (start < 0) start = first;
+    } else if (is_playlist) {
         long size;
         char *text = (char *)read_file(file, &size);
         if (!text) { perror(file); return 1; }
@@ -211,6 +283,13 @@ int main(int argc, char **argv) {
         if (!n_entries) { fprintf(stderr, "%s: no GBS entries\n", file); return 1; }
         const char *slash = strrchr(file, '/');
         if (slash) snprintf(base_dir, sizeof base_dir, "%.*s/", (int)(slash - file), file);
+        if (n_entries == 1) {                    /* one track per .m3u: play the album */
+            int saved = n_entries;
+            M3uEntry one = entries[0];
+            int first = load_album(base_dir[0] ? base_dir : ".", slash ? slash + 1 : file);
+            if (first < 0 || n_entries <= 1) { n_entries = saved; entries[0] = one; }
+            else if (start < 0) start = first;
+        }
     } else {
         /* a plain .gbs: one entry per track, each played until you move on */
         snprintf(entries[0].file, sizeof entries[0].file, "%s", file);
