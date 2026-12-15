@@ -8,6 +8,7 @@
   :root { --bg: #e0f8d0; --ink: #081820; --mid: #346856; --soft: #88c070; }
   @media (prefers-color-scheme: dark) { :root { --bg: #081820; --ink: #e0f8d0; --mid: #88c070; --soft: #346856; } }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 ui-monospace, Menlo, Consolas, monospace; }
   main { max-width: 640px; margin: 0 auto; padding: 32px 20px 48px; }
   h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: 0.05em; }
@@ -26,6 +27,7 @@
   select { font: inherit; padding: 6px; background: var(--bg); color: var(--ink); border: 2px solid var(--ink); border-radius: 6px; }
   #time { margin-left: auto; font-variant-numeric: tabular-nums; }
   canvas { width: 100%; height: 120px; margin-top: 16px; border-radius: 8px; background: var(--soft); display: block; }
+  #note { color: var(--mid); margin-top: 8px; min-height: 1.5em; overflow-wrap: anywhere; }
   #err { color: #b00020; margin-top: 12px; min-height: 1.5em; }
   footer { margin-top: 32px; color: var(--mid); font-size: 13px; }
   a { color: inherit; }
@@ -35,6 +37,8 @@
 <main>
   <h1>s8 player</h1>
   <p class="lead">Game Boy music in the browser: the s8 sound chip emulator, compiled to WebAssembly.</p>
+
+  <p id="linked" hidden><button id="playlink"></button></p>
 
   <div id="drop">
     <p style="margin:0 0 12px">Drop a <b>.s8</b> song, a <b>.gbs</b> file or a <b>.vgm</b>/<b>.vgz</b> log here</p>
@@ -52,18 +56,21 @@
       <button class="ghost" id="prev" aria-label="Previous track">&lsaquo;</button>
       <select id="tracks" aria-label="Track"></select>
       <button class="ghost" id="next" aria-label="Next track">&rsaquo;</button>
+      <button class="ghost" id="share">Copy link</button>
       <span id="time">0:00</span>
     </div>
+    <div id="note" role="status"></div>
     <canvas id="scope" width="1200" height="240" aria-hidden="true"></canvas>
   </section>
 
-  <footer>Files stay in your browser: nothing is uploaded.
+  <footer>Files stay in your browser: nothing is uploaded. A link made from your .s8 song has the whole song in it.
     Source and the full tracker: <a href="https://github.com/Luca00casati/s8">github.com/Luca00casati/s8</a>.</footer>
 </main>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 let ctx = null, node = null, analyser = null, starting = null;
+let source = null;                                  /* what is open: {name, bytes, url if it has one} */
 let tracks = 0, state = { playing: false, track: 0, frames: 0 };     /* as last told by worklet.js */
 
 const wasm = fetch("s8.wasm").then(r => {
@@ -126,22 +133,97 @@ function showState(s) {
   $("time").textContent = Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
 }
 
-async function load(getBytes, name) {
-  $("err").textContent = "";
+async function load(getBytes, name, url, track) {
+  $("err").textContent = $("note").textContent = "";
   try {
     await audio();
-    node.port.postMessage({ open: new Uint8Array(await getBytes()), name });
+    const bytes = new Uint8Array(await getBytes());
+    source = { name, bytes, url };
+    $("share").hidden = !url && !/\.s8$/i.test(name);
+    node.port.postMessage({ open: bytes, name });
+    if (track > 0) node.port.postMessage({ track });
+    $("linked").hidden = true;
+    history.replaceState(null, "", location.pathname);     /* the address was for another song */
   } catch (err) { showError(err); }
 }
+
+/* ---- links: ?song=URL[&track=N] opens a file from the web; #name=N&data=D
+   has a whole .s8 song in it (deflate, base64url). The part after # is
+   never sent to any server. ---- */
+const LINK_MAX = 30000, SONG_MAX = 4 << 20;         /* characters; bytes unpacked */
+
+async function pump(bytes, through, max) {          /* (de)compress, up to max bytes */
+  const reader = new Blob([bytes]).stream().pipeThrough(through).getReader(), parts = [];
+  for (let n = 0, r; !(r = await reader.read()).done; parts.push(r.value))
+    if ((n += r.value.length) > max) { reader.cancel(); throw new Error("too big"); }
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+async function pack(bytes) {
+  const z = await pump(bytes, new CompressionStream("deflate-raw"), Infinity);
+  let s = "";
+  for (const b of z) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function unpack(data) {
+  try {
+    const z = Uint8Array.from(atob(data.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    return await pump(z, new DecompressionStream("deflate-raw"), SONG_MAX);
+  } catch (err) { throw new Error("this link is damaged or incomplete: the song in it can't be read"); }
+}
+
+async function download(url) {
+  let r;
+  try { r = await fetch(url); }
+  catch (err) { throw new Error("can't get " + url + ": wrong address, or that site doesn't let other pages read its files (CORS)"); }
+  if (!r.ok) throw new Error("can't get " + url + ": " + r.status + " " + r.statusText);
+  return r.arrayBuffer();
+}
+
+function readLink() {                               /* sound needs a click: offer a button */
+  const q = new URLSearchParams(location.search), h = new URLSearchParams(location.hash.slice(1));
+  const data = h.get("data"), song = q.get("song");
+  let name, play;
+  if (data) {
+    name = h.get("name") || "song.s8";
+    if (!/\.s8$/i.test(name)) name += ".s8";
+    play = () => load(() => unpack(data), name);
+  } else if (song) {
+    let url;
+    try { url = new URL(song, location.href); } catch (err) { /* below */ }
+    if (!url || !/^https?:$/.test(url.protocol)) { showError("this link has no usable song address"); return; }
+    const gh = url.hostname === "github.com" && url.pathname.match(/^\/([^/]+\/[^/]+)\/blob\/(.+)$/);
+    if (gh) url = new URL("https://raw.githubusercontent.com/" + gh[1] + "/" + gh[2]);   /* the page about a file -> the file */
+    name = url.pathname.split("/").pop() || url.hostname;
+    try { name = decodeURIComponent(name); } catch (err) { /* keep it as it is */ }
+    play = () => load(() => download(url.href), name, song, Number(q.get("track")) - 1);
+  } else return;
+  $("playlink").textContent = "Play " + name;
+  $("playlink").onclick = play;
+  $("linked").hidden = false;
+}
+
+async function share() {
+  try {
+    const link = new URL(location.pathname, location.href);
+    if (source.url) {
+      link.searchParams.set("song", source.url);
+      if (tracks > 1) link.searchParams.set("track", state.track + 1);
+    } else link.hash = new URLSearchParams({ name: source.name, data: await pack(source.bytes) });
+    if (link.href.length > LINK_MAX)
+      throw new Error("this song is too big for a link (drum samples?). Put the file on the web and use ?song=ADDRESS");
+    history.replaceState(null, "", link);
+    const copied = await navigator.clipboard.writeText(link.href).then(() => true, () => false);
+    $("note").textContent = copied ? "Link copied." : "The link is in the address bar: copy it from there.";
+  } catch (err) { $("note").textContent = err.message; }
+}
+$("share").onclick = share;
+window.onhashchange = readLink;                     /* a link pasted over this page's address */
+readLink();
 
 function go(t) { if (node && t >= 0 && t < tracks) { ctx.resume(); node.port.postMessage({ track: t }); } }
 
 $("file").onchange = e => { const f = e.target.files[0]; if (f) load(() => f.arrayBuffer(), f.name); };
-$("example").onclick = () => load(async () => {
-  const r = await fetch("first_song.s8");
-  if (!r.ok) throw new Error("first_song.s8 not found: build it with ./nob web");
-  return r.arrayBuffer();
-}, "first_song.s8");
+$("example").onclick = () => load(() => download("first_song.s8"), "first_song.s8", "first_song.s8");
 $("play").onclick = () => { ctx.resume(); node.port.postMessage({ playing: !state.playing }); };
 $("prev").onclick = () => go(state.track - 1);
 $("next").onclick = () => go(state.track + 1);

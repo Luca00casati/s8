@@ -185,6 +185,18 @@ picked from disk. Files never leave the browser.
 cd web && python3 -m http.server 8000      # then open http://localhost:8000
 ```
 
+**Copy link** makes a link that opens the song in the player. For a `.s8`
+song from your disk, the link contains the whole song (compressed, after the
+`#`, so it is never sent to a server); the example song fits in about
+1,000 characters. Any file on the web can be linked too:
+
+```
+https://luca00casati.github.io/s8/?song=https://example.com/tune.gbs&track=3
+```
+
+The site with the file must allow other pages to read it (CORS); GitHub does,
+and ordinary `github.com/.../blob/...` addresses work.
+
 It is compiled with plain **clang** for `wasm32`: no Emscripten, no WASI.
 `web/libc.c` is the whole C library it needs (string functions, an arena
 allocator, `snprintf`); the module imports nothing. Needs clang and `lld`

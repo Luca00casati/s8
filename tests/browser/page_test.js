@@ -43,8 +43,10 @@ async function main() {
   if (!FIREFOX) throw new Error("Firefox not found: set FIREFOX=path");
   const missing = [];
   const server = http.createServer((req, res) => {
-    const file = path.join(WEB, path.basename(req.url) || "index.html");
-    if (path.basename(req.url) === "favicon.ico") { res.writeHead(204).end(); return; }
+    const name = path.basename(new URL(req.url, "http://x").pathname);
+    const file = path.join(WEB, name || "index.html");
+    if (name === "favicon.ico") { res.writeHead(204).end(); return; }
+    if (name === "web.gbs") { res.writeHead(200).end(tinyGbs()); return; }
     if (!fs.existsSync(file)) { missing.push(req.url); res.writeHead(404).end(); return; }
     res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
     fs.createReadStream(file).pipe(res);
@@ -66,6 +68,7 @@ async function main() {
       return { peak, frames: state.frames, track: state.track, playing: state.playing, rate: ctx && ctx.sampleRate,
                title: $("title").textContent, sub: $("sub").textContent, err: $("err").textContent,
                play: $("play").textContent, select: $("tracks").value, next: $("next").disabled,
+               note: $("note").textContent, share: $("share").checkVisibility(),
                shown: $("now").style.display === "block" };
     });
     const until = async (what, test, ms = 15000) => {      // poll: no guessed delays
@@ -75,11 +78,10 @@ async function main() {
       check(false, what + " - last seen " + JSON.stringify(s));
       return s;
     };
-    const file = await page.$("#file");
     const choose = async (name, bytes) => {
       const p = path.join(tmp, name);
       fs.writeFileSync(p, bytes);
-      await file.uploadFile(p);
+      await (await page.$("#file")).uploadFile(p);
     };
 
     await page.click("#example");
@@ -111,6 +113,53 @@ async function main() {
     await until("a broken file is an error message", s => s.err.startsWith("broken.s8: ") && !s.playing && !s.shown);
     await page.click("#example");
     await until("and the player still works after it", s => s.playing && s.shown && !s.err && s.frames > 0 && s.peak > 0.02);
+
+    // links
+    const root = `http://127.0.0.1:${server.address().port}/`;
+    const address = () => page.evaluate(() => location.href);
+    const visit = async url => { await page.goto("about:blank"); await page.goto(url); };
+    const copy = async what => {
+      await page.click("#share");
+      await until(what, s => /^(Link copied|The link is in)/.test(s.note));
+      return address();
+    };
+    const offered = () => page.evaluate(() => !$("playlink").checkVisibility() ? "" : $("playlink").textContent);
+
+    check(await copy("Copy link works on the example") === root + "?song=first_song.s8", "and links to its file");
+
+    const mine = fs.readFileSync(path.join(WEB, "first_song.s8"), "latin1").replace("tempo 128", "tempo 131");
+    await choose("my söng & co.s8", Buffer.from(mine, "latin1"));
+    await until("my own song plays", s => s.title === "my söng & co.s8" && s.frames > 0);
+    check(await address() === root, "the old link is gone from the address");
+    const link = await copy("Copy link works on my own song");
+    console.log("      " + mine.length + " bytes of song, " + link.length + " characters of link");
+    check(link.startsWith(root + "#"), "the song is after the #, which no server sees");
+    await visit(link);
+    check(await offered() === "Play my söng & co.s8", "the link offers the song");
+    await page.click("#playlink");
+    await until("and plays it", s => s.title === "my söng & co.s8" && s.peak > 0.02);
+    check(await page.evaluate(() => new TextDecoder("latin1").decode(source.bytes)) === mine, "every byte of it");
+    check(await offered() === "", "the offer is gone");
+
+    await visit(root + "?song=web.gbs&track=3");
+    await page.click("#playlink");
+    await until("a linked .gbs starts at its track", s => s.title === "Tiny test" && s.track === 2 && s.select === "2" && s.peak > 0.02);
+    await page.click("#prev");
+    await until("another track", s => s.track === 1);
+    check(await copy("Copy link works on it") === root + "?song=web.gbs&track=2", "and links to the track playing");
+    await choose("tiny.gbs", tinyGbs());
+    await until("a .gbs from disk has no link", s => s.shown && !s.share);
+
+    await visit(link.slice(0, -40));
+    await page.click("#playlink");
+    await until("a cut-off link is an error message", s => /damaged/.test(s.err));
+    await visit(root + "?song=javascript:alert(1)");
+    check(/no usable/.test((await now()).err) && await offered() === "", "only http(s) addresses are opened");
+    const before = errors.length;
+    await visit(root + "?song=http://127.0.0.1:1/x.s8");
+    await page.click("#playlink");
+    await until("an address that doesn't answer is an error message", s => /can't get/.test(s.err));
+    errors.length = before;                                // Firefox logs the failed request itself
 
     check(!missing.length, "every file the page asks for exists " + missing);
     check(!errors.length, "no errors in the console " + errors.join("; "));
