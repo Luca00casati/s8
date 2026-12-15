@@ -1,6 +1,6 @@
 name: release
 
-# Every push to main builds and tests on Linux, macOS and Windows, then
+# Every push to main builds and tests on Linux and Windows, then
 # publishes ready-to-run downloads:
 # - if S8_VERSION in gbtrack.h has no release yet: a release of that
 #   version (v0.2.0). To release a new version, bump it in gbtrack.h;
@@ -51,8 +51,9 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux-x86_64
-          - os: macos-latest
-            platform: macos-arm64
+          # off for now: GitHub's macOS machines are often not available
+          # - os: macos-latest
+          #   platform: macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

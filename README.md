@@ -42,12 +42,12 @@ needs `-lpthread -lm -ldl`.
 
 ### Downloads
 
-Ready-to-run builds for Linux (x86-64), macOS (Apple silicon) and Windows
-(x86-64) are on the [releases page](https://github.com/Luca00casati/s8/releases).
+Ready-to-run builds for Linux (x86-64) and Windows (x86-64) are on the [releases page](https://github.com/Luca00casati/s8/releases).
+On macOS, build from source as above (v0.2.0 also has an Apple silicon build).
 Each has the four programs, this README, the tutorial and the example song;
 the browser player is `s8-VERSION-web.zip`. Releases are automatic
 (`.github/workflows/release.yml`): every push to `main` builds and tests on
-all three systems, then publishes a release of `S8_VERSION` from
+both systems, then publishes a release of `S8_VERSION` from
 `gbtrack.h` if that version has none yet (so releasing means bumping it),
 and otherwise replaces the rolling pre-release `latest`. Pushing a `v*` tag
 publishes that exact version.
@@ -390,10 +390,11 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 
 ## Tests
 
-Every push is built and tested on Linux, macOS and Windows by GitHub Actions
+Every push is built and tested on Linux and Windows by GitHub Actions
 (`.github/workflows/ci.yml`): the build, `./nob test` and blargg's ROMs
-everywhere, plus an editor session, a fuzzing run and an install on Linux
-and macOS.
+everywhere, plus an editor session, a fuzzing run and an install on Linux.
+macOS is off for now (GitHub's macOS machines are often not available); it last
+passed on 15 December 2026.
 
 `python3 tests/editor_test.py` types a whole session into the real editor in
 a pseudo-terminal (notes, undo, blocks, every screen, playback, saving,
