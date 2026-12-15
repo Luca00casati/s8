@@ -144,11 +144,15 @@ static uint32_t step(VgmPlayer *v) {
 }
 
 void vgm_render(VgmPlayer *v, int16_t *out, int frames) {
+    long idle = 0;                                   /* steps in a row that took no time */
     while (frames > 0) {
         if (v->ended) { gb_apu_render(&v->apu, out, frames); return; }
         if (v->wait < 1) {
             uint32_t s = step(v);
             v->wait += s * v->frames_per_sample;
+            /* a loop of only zero waits would never advance: stop (found by the fuzzer) */
+            if (s == 0 && ++idle > (1L << 22)) v->ended = 1;
+            else if (s) idle = 0;
             continue;
         }
         int n = (int)v->wait;
