@@ -40,6 +40,15 @@ The library itself (`gbapu.c gbtrack.c gbtsong.c midi.c`) has no
 dependencies, not even libm. `editor` and `play` link miniaudio (vendored in `third_party/`), which
 needs `-lpthread -lm -ldl`.
 
+### Downloads
+
+Ready-to-run builds for Linux (x86-64), macOS (Apple silicon) and Windows
+(x86-64) are on the [releases page](https://github.com/Luca00casati/s8/releases).
+Each has the four programs, this README, the tutorial and the example song.
+Pushing a `v*` tag builds, tests and publishes them
+(`.github/workflows/release.yml`); `./nob dist NAME` makes the same folder
+locally in `dist/NAME`.
+
 ### Windows
 
 Windows 10 and later, with MinGW-w64 (for example

@@ -9,6 +9,7 @@
  *                   ./nob clean
  *                   ./nob fetch-roms       download blargg's test ROMs (needs curl)
  *                   ./nob romtest          run the ROMs in tests/roms on the CPU
+ *                   ./nob dist [NAME]      release folder dist/NAME: programs, docs
  *                   ./nob fuzz [SCALE]     malformed input to every parser, under
  *                                          AddressSanitizer + UBSan
  * nob rebuilds itself when nob.c changes. CC and CXX are honoured.
@@ -299,6 +300,22 @@ static bool fuzz(Cmd *cmd, const char *scale) {
     return cmd_run(cmd);
 }
 
+/* a release folder: dist/NAME with the programs, docs and examples */
+static bool dist(Cmd *cmd, const char *name) {
+    if (!build_all(cmd)) return false;
+    const char *dir = temp_sprintf("dist/%s", name);
+    if (!mkdir_if_not_exists("dist") || !mkdir_if_not_exists(dir) ||
+        !mkdir_if_not_exists(temp_sprintf("%s/docs", dir)) ||
+        !mkdir_if_not_exists(temp_sprintf("%s/examples", dir))) return false;
+    static const char *progs[] = { "song", "play", "editor", "gbs" };
+    for (size_t i = 0; i < ARRAY_LEN(progs); i++)
+        if (!copy_file(exe(progs[i]), temp_sprintf("%s/%s", dir, exe(progs[i])))) return false;
+    return copy_file("README.md", temp_sprintf("%s/README.md", dir))
+        && copy_file("LICENSE", temp_sprintf("%s/LICENSE", dir))
+        && copy_file("docs/TUTORIAL.md", temp_sprintf("%s/docs/TUTORIAL.md", dir))
+        && copy_file("examples/first_song.s8", temp_sprintf("%s/examples/first_song.s8", dir));
+}
+
 static void clean(void) {
     static const char *files[] = {
         "song", "play", "editor", "gbs", "song.wav", LIB, "demo.o", "s8audio.o", "miniaudio_impl.o",
@@ -315,7 +332,7 @@ static void clean(void) {
 }
 
 static int usage(const char *prog) {
-    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest | fuzz [N]]\n"
+    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest | fuzz [N] | dist [NAME]]\n"
                     "       install/uninstall options: --prefix DIR (default /usr/local), --destdir DIR\n", prog);
     return 2;
 }
@@ -326,6 +343,7 @@ int main(int argc, char **argv) {
     const char *what = argc > 0 ? shift(argv, argc) : "build";
     const char *prefix = "/usr/local", *destdir = "", *argc_rest = NULL;
     if (!strcmp(what, "fuzz") && argc > 0) argc_rest = shift(argv, argc);    /* ./nob fuzz SCALE */
+    if (!strcmp(what, "dist") && argc > 0) argc_rest = shift(argv, argc);    /* ./nob dist NAME */
     while (argc > 0) {
         const char *opt = shift(argv, argc);
         if (!strcmp(opt, "--prefix") && argc > 0) prefix = shift(argv, argc);
@@ -347,6 +365,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "fetch-roms")) ok = fetch_roms(&cmd);
     else if (!strcmp(what, "romtest")) ok = rom_tests(&cmd);
     else if (!strcmp(what, "fuzz")) ok = fuzz(&cmd, argc_rest ? argc_rest : "1");
+    else if (!strcmp(what, "dist")) ok = dist(&cmd, argc_rest ? argc_rest : "s8");
     else return usage(prog);
     return ok ? 0 : 1;
 }
