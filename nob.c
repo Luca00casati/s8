@@ -14,13 +14,20 @@
  *                   ./nob web              browser player: web/s8.wasm (clang, wasm32)
  *                   ./nob fuzz [SCALE]     malformed input to every parser, under
  *                                          AddressSanitizer + UBSan
+ *                   ./nob fetch-sdl2       Windows: download SDL2, which ./gb needs
  * nob rebuilds itself when nob.c changes. CC and CXX are honoured.
+ *
+ * With Visual Studio, in its "x64 Native Tools Command Prompt":
+ *                   cl nob.c
+ *                   nob
+ * The same with clang (clang -o nob.exe nob.c). A nob built by cl or clang uses
+ * that compiler; "set CC=clang" or "set CC=cl" changes it. Run "nob clean"
+ * after changing. Every command but fuzz works.
  */
 #define NOB_IMPLEMENTATION
 #define NOB_STRIP_PREFIX
 #include "third_party/nob.h"
 
-#define CFLAGS "-std=c99", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-ffp-contract=off"
 
 /* The sound library: no dependencies, not even libm. */
 static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbrip.c", "m3u.c", "speech.c",
@@ -28,15 +35,46 @@ static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", 
 static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h" };
 /* Every object is rebuilt when any of these change (simple and safe). */
 static const char *ALL_HDR[] = { "gbvideo.h", "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
-                                 "demo.h", "s8audio.h", "editor.h", "term.h" };
+                                 "demo.h", "s8audio.h", "editor.h", "term.h", "msvc.h" };
 /* the terminal layer (programs with audio) and the editor's other files */
 static const char *TERM_SRC[] = { "term.c" };
 static const char *EDITOR_SRC[] = { "edit.c", "draw.c" };
-#define LIB "libs8.a"
 
-static const char *cc(void)  { const char *c = getenv("CC");  return c && *c ? c : "cc"; }
-static const char *cxx(void) { const char *c = getenv("CXX"); return c && *c ? c : "c++"; }
-static const char *ar(void)  { const char *c = getenv("AR");  return c && *c ? c : "ar"; }
+#if defined(_MSC_VER) && !defined(__clang__)
+#define DEFAULT_CC  "cl"
+#define DEFAULT_CXX "cl"
+#elif defined(_WIN32) && defined(__clang__)
+#define DEFAULT_CC  "clang"
+#define DEFAULT_CXX "clang++"
+#else
+#define DEFAULT_CC  "cc"
+#define DEFAULT_CXX "c++"
+#endif
+static const char *cc(void)  { const char *c = getenv("CC");  return c && *c ? c : DEFAULT_CC; }
+static const char *cxx(void) {                        /* alone, CC decides for C++ too */
+    const char *c = getenv("CXX"), *name = getenv("CC");
+    if (c && *c) return c;
+    return !name || !*name ? DEFAULT_CXX : !strcmp(name, "clang") ? "clang++" : !strcmp(name, "gcc") ? "g++" : !strcmp(name, "cl") ? "cl" : DEFAULT_CXX;
+}
+
+/* Microsoft's compiler: its own options, .obj files and s8.lib */
+static bool msvc(void) {
+    const char *c = cc(), *name = c;
+    for (; *c; c++) if (*c == '/' || *c == '\\') name = c + 1;
+    return !strcmp(name, "cl") || !strcmp(name, "cl.exe");
+}
+/* Clang with Visual Studio's headers and libraries (MSYS2's uses MinGW's; its
+   nob isn't built with _MSC_VER) */
+static bool clang_vs(void) {
+#ifdef _MSC_VER
+    return !msvc() && strstr(cc(), "clang") != NULL;
+#else
+    return false;
+#endif
+}
+static const char *ar(void)  { const char *c = getenv("AR");  return c && *c ? c : clang_vs() ? "llvm-ar" : "ar"; }
+#define LIB (msvc() ? "s8.lib" : "libs8.a")
+#define MSVC_OBJ "msvc_obj"                           /* programs' own .obj files */
 
 /* building for Windows: natively, or cross-compiling with a MinGW CC
    (CC=x86_64-w64-mingw32-gcc AR=x86_64-w64-mingw32-ar ./nob) */
@@ -58,7 +96,25 @@ static void run_prog(Cmd *cmd, const char *path) {
 
 static const char *obj_of(const char *src) {
     size_t n = strlen(src);
-    return temp_sprintf("%.*s.o", (int)(n - 2), src);
+    return temp_sprintf("%.*s%s", (int)(n - 2), src, msvc() ? ".obj" : ".o");
+}
+
+/* the compiler and our options; atomics: the file uses C11's */
+static void append_cc(Cmd *cmd, bool atomics) {
+    cmd_append(cmd, cc());
+    if (msvc()) {
+        cmd_append(cmd, "/nologo", "/std:c11", "/O2", "/W3", "/utf-8", "/fp:precise",
+                   "/D_CRT_SECURE_NO_WARNINGS", "/D_CRT_NONSTDC_NO_WARNINGS");
+        if (atomics) cmd_append(cmd, "/experimental:c11atomics");
+    } else cmd_append(cmd, atomics ? "-std=c11" : "-std=c99", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-ffp-contract=off");
+    if (clang_vs()) cmd_append(cmd, "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS");
+}
+/* the program to make; with cl, its .obj files go into MSVC_OBJ */
+static void append_out(Cmd *cmd, const char *out) {
+    if (msvc()) {
+        if (file_exists(MSVC_OBJ) != 1) mkdir_if_not_exists(MSVC_OBJ);
+        cmd_append(cmd, temp_sprintf("/Fe:%s", out), "/Fo:" MSVC_OBJ "\\");
+    } else cmd_append(cmd, "-o", out);
 }
 
 /* does `out` need rebuilding from `src` (+ all headers, + extra deps)? */
@@ -72,7 +128,7 @@ static int stale(const char *out, const char *src, const char **extra, size_t n_
 }
 
 /* compile src -> obj, in parallel into `procs` */
-static bool compile(Cmd *cmd, Procs *procs, const char *src, const char *std, bool strict) {
+static bool compile(Cmd *cmd, Procs *procs, const char *src, bool atomics, bool strict) {
     const char *obj = obj_of(src);
     int r;
     if (!strict) {                                  /* third-party: own header only */
@@ -84,21 +140,20 @@ static bool compile(Cmd *cmd, Procs *procs, const char *src, const char *std, bo
     } else r = stale(obj, src, NULL, 0);
     if (r < 0) return false;
     if (r == 0) return true;
-    cmd_append(cmd, cc());
-    if (strict) cmd_append(cmd, CFLAGS);
-    else cmd_append(cmd, "-O2");
-    if (std) cmd_append(cmd, std);                  /* overrides -std=c99 */
-    cmd_append(cmd, "-c", "-o", obj, src);
+    if (strict || msvc() || clang_vs()) append_cc(cmd, atomics);
+    else cmd_append(cmd, cc(), "-O2");
+    if (msvc()) cmd_append(cmd, "/c", temp_sprintf("/Fo:%s", obj), src);
+    else cmd_append(cmd, "-c", "-o", obj, src);
     return cmd_run(cmd, .async = procs);
 }
 
 static bool build_lib(Cmd *cmd) {
     Procs procs = {0};
     for (size_t i = 0; i < ARRAY_LEN(LIB_SRC); i++)
-        if (!compile(cmd, &procs, LIB_SRC[i], NULL, true)) return false;
-    if (!compile(cmd, &procs, "demo.c", NULL, true)) return false;
-    if (!compile(cmd, &procs, "s8audio.c", "-std=c11", true)) return false;   /* C11 atomics */
-    if (!compile(cmd, &procs, "miniaudio_impl.c", NULL, false)) return false; /* third-party */
+        if (!compile(cmd, &procs, LIB_SRC[i], false, true)) return false;
+    if (!compile(cmd, &procs, "demo.c", false, true)) return false;
+    if (!compile(cmd, &procs, "s8audio.c", true, true)) return false;   /* C11 atomics */
+    if (!compile(cmd, &procs, "miniaudio_impl.c", false, false)) return false; /* third-party */
     if (!procs_wait_and_reset(&procs)) return false;
 
     const char *objs[ARRAY_LEN(LIB_SRC)];
@@ -107,7 +162,8 @@ static bool build_lib(Cmd *cmd) {
     if (r < 0) return false;
     if (r == 0) return true;
     if (file_exists(LIB) == 1) delete_file(LIB);    /* ar would keep stale members */
-    cmd_append(cmd, ar(), "rcs", LIB);
+    if (msvc()) cmd_append(cmd, "lib", "/nologo", temp_sprintf("/OUT:%s", LIB));
+    else cmd_append(cmd, ar(), "rcs", LIB);
     for (size_t i = 0; i < ARRAY_LEN(objs); i++) cmd_append(cmd, objs[i]);
     return cmd_run(cmd);
 }
@@ -120,9 +176,9 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     const char *extra[8];
     size_t n_extra = 0;
     extra[n_extra++] = LIB;
-    if (demo) extra[n_extra++] = "demo.o";
-    if (tracker_audio) extra[n_extra++] = "s8audio.o";
-    if (audio) extra[n_extra++] = "miniaudio_impl.o";
+    if (demo) extra[n_extra++] = obj_of("demo.c");
+    if (tracker_audio) extra[n_extra++] = obj_of("s8audio.c");
+    if (audio) extra[n_extra++] = obj_of("miniaudio_impl.c");
     if (audio) extra[n_extra++] = TERM_SRC[0];
     if (kind & P_EDITOR)
         for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) extra[n_extra++] = EDITOR_SRC[i];
@@ -130,33 +186,58 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     int r = stale(out, src, extra, n_extra);
     if (r < 0) return false;
     if (r == 0) return true;
-    if (cplusplus) cmd_append(cmd, cxx(), "-std=c++11", "-Wall", "-Wextra");
-    else cmd_append(cmd, cc(), CFLAGS);
-    if (kind & P_GBS) cmd_append(cmd, "-std=c11");          /* C11 atomics */
-    cmd_append(cmd, "-o", out, src);
+    if (cplusplus && msvc()) cmd_append(cmd, cxx(), "/nologo", "/EHsc", "/W3", "/utf-8");
+    else if (cplusplus) cmd_append(cmd, cxx(), clang_vs() ? "-std=c++14" : "-std=c++11", "-Wall", "-Wextra");
+    else append_cc(cmd, kind & P_GBS);
+    append_out(cmd, out);
+    cmd_append(cmd, src);
     if (audio) cmd_append(cmd, TERM_SRC[0]);
     if (kind & P_EDITOR)
         for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) cmd_append(cmd, EDITOR_SRC[i]);
-    if (tracker_audio) cmd_append(cmd, "s8audio.o");
-    if (audio) cmd_append(cmd, "miniaudio_impl.o");
-    if (demo) cmd_append(cmd, "demo.o");
+    if (tracker_audio) cmd_append(cmd, obj_of("s8audio.c"));
+    if (audio) cmd_append(cmd, obj_of("miniaudio_impl.c"));
+    if (demo) cmd_append(cmd, obj_of("demo.c"));
     cmd_append(cmd, LIB);
     /* miniaudio needs these; the library itself does not */
     if (audio && !windows()) cmd_append(cmd, "-lpthread", "-lm", "-ldl");
-    if (audio && windows()) cmd_append(cmd, "-lm");
-    if (tracker_audio && windows()) cmd_append(cmd, "-lwinmm");          /* MIDI input */
+    if (audio && windows() && !msvc() && !clang_vs()) cmd_append(cmd, "-lm");
+    if (tracker_audio && windows()) cmd_append(cmd, msvc() ? "winmm.lib" : "-lwinmm");          /* MIDI input */
 #ifdef __APPLE__
     if (tracker_audio) cmd_append(cmd, "-framework", "CoreMIDI", "-framework", "CoreFoundation");
 #endif
     return cmd_run(cmd);
 }
 
-/* SDL2's compiler options: $S8_SDL2 ("-I... -L... -lSDL2"), pkg-config or
-   sdl2-config. NULL: not installed, and ./gb isn't built. */
+/* SDL2's own packages for Windows, for cl and for MinGW */
+#define SDL2_URL "https://github.com/libsdl-org/SDL/releases/download/release-2.32.4/SDL2-devel-2.32.4-"
+#define SDL2_DIR "third_party/SDL2-2.32.4"
+static bool sdl2_vc(void) { return msvc() || clang_vs(); }
+static const char *sdl2_dir(const char *what) {       /* what: bin (the DLL), lib or include */
+    if (!sdl2_vc()) return temp_sprintf(SDL2_DIR "/x86_64-w64-mingw32/%s", what);
+    return strcmp(what, "include") ? SDL2_DIR "/lib/x64" : SDL2_DIR "/include";
+}
+static bool fetch_sdl2(Cmd *cmd) {
+    const char *dll = temp_sprintf("%s/SDL2.dll", sdl2_dir("bin")), *file = sdl2_vc() ? "sdl2.zip" : "sdl2.tar.gz";
+    if (!windows()) { nob_log(ERROR, "this is for Windows; elsewhere install SDL2 with the package manager"); return false; }
+    if (file_exists(dll) != 1) {
+        cmd_append(cmd, "curl", "-fsSL", "-o", file, sdl2_vc() ? SDL2_URL "VC.zip" : SDL2_URL "mingw.tar.gz");
+        if (!cmd_run(cmd)) return false;
+        cmd_append(cmd, "tar", "-xf", file, "-C", "third_party");      /* Windows' own tar reads .zip too */
+        if (!cmd_run(cmd)) return false;
+        delete_file(file);
+    }
+    return copy_file(dll, "SDL2.dll") && copy_file(dll, "tests/SDL2.dll");
+}
+
+/* SDL2's compiler options: $S8_SDL2 ("-I... -L... -lSDL2"), what fetch-sdl2
+   downloaded, pkg-config or sdl2-config. NULL: not there, and ./gb isn't built. */
 static const char *sdl2(Cmd *cmd) {
     static const char *const ask[][4] = { { "pkg-config", "--cflags", "--libs", "sdl2" }, { "sdl2-config", "--cflags", "--libs", NULL } };
     const char *env = getenv("S8_SDL2"), *out = "sdl2.tmp", *found = NULL;
     if (env && *env) return env;
+    if (windows() && file_exists(temp_sprintf("%s/SDL2.dll", sdl2_dir("bin"))) == 1)
+        return temp_sprintf("-I%s%s -L%s -lSDL2", sdl2_dir("include"), sdl2_vc() ? "" : "/SDL2", sdl2_dir("lib"));
+    if (sdl2_vc()) return NULL;
 #ifndef _WIN32
     if (windows()) return NULL;                     /* those would answer for this system */
 #endif
@@ -183,7 +264,10 @@ static void append_sdl2(Cmd *cmd, const char *flags, bool libs) {
     char *copy = temp_strdup(flags);
     for (char *w = strtok(copy, " \t\r\n"); w; w = strtok(NULL, " \t\r\n")) {
         bool lib = !strncmp(w, "-L", 2) || !strcmp(w, "-lSDL2") || !strncmp(w, "-Wl,-rpath", 10);
-        if (lib ? libs : !libs && !strncmp(w, "-I", 2)) cmd_append(cmd, w);
+        if (!(lib ? libs : !libs && !strncmp(w, "-I", 2))) continue;
+        if (!msvc() || w[1] == 'I') cmd_append(cmd, w);
+        else if (w[1] == 'L') cmd_append(cmd, temp_sprintf("/LIBPATH:%s", w + 2));
+        else if (w[1] == 'l') cmd_append(cmd, "SDL2.lib");
     }
 }
 
@@ -192,16 +276,23 @@ static bool build_gb(Cmd *cmd, const char *out, const char *src, bool *built) {
     const char *flags = sdl2(cmd), *extra[] = { LIB, "gb.c" };
     *built = flags != NULL;
     if (!flags) {
-        nob_log(WARNING, "SDL2 not found: ./gb is not built (Debian, Ubuntu: apt install libsdl2-dev)");
+        nob_log(WARNING, "SDL2 not found: ./gb is not built (%s)",
+                windows() ? "nob fetch-sdl2 gets it" : "Debian, Ubuntu: apt install libsdl2-dev");
         return true;
     }
     out = exe(out);
     int r = stale(out, src, extra, ARRAY_LEN(extra));
     if (r <= 0) return r == 0;
-    cmd_append(cmd, cc(), CFLAGS);
+    append_cc(cmd, false);
     append_sdl2(cmd, flags, false);
-    cmd_append(cmd, "-o", out, src, LIB);
-    if (windows() && !strcmp(src, "gb.c")) cmd_append(cmd, "-mwindows");     /* no console window */
+    append_out(cmd, out);
+    cmd_append(cmd, src, LIB);
+    bool no_console = windows() && !strcmp(src, "gb.c");
+    if (msvc()) {
+        cmd_append(cmd, "/link");
+        if (no_console) cmd_append(cmd, "/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup");
+    } else if (no_console && clang_vs()) cmd_append(cmd, "-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/ENTRY:mainCRTStartup");
+    else if (no_console) cmd_append(cmd, "-mwindows");
     append_sdl2(cmd, flags, true);
     return cmd_run(cmd);
 }
@@ -272,7 +363,7 @@ static bool install(Cmd *cmd, const char *prefix, const char *destdir, bool remo
     const char *pc  = temp_sprintf("%s%s/lib/pkgconfig", destdir, prefix);
     if (remove) {
         for (size_t i = 0; i < ARRAY_LEN(LIB_HDR); i++) delete_file(temp_sprintf("%s/%s", inc, LIB_HDR[i]));
-        delete_file(temp_sprintf("%s/" LIB, lib));
+        delete_file(temp_sprintf("%s/%s", lib, LIB));
         delete_file(temp_sprintf("%s/s8.pc", pc));
         nob_log(INFO, "removed s8 from %s%s", destdir, prefix);
         return true;
@@ -283,7 +374,7 @@ static bool install(Cmd *cmd, const char *prefix, const char *destdir, bool remo
     if (!mkdir_p(inc) || !mkdir_p(pc)) return false;
     for (size_t i = 0; i < ARRAY_LEN(LIB_HDR); i++)
         if (!copy_file(LIB_HDR[i], temp_sprintf("%s/%s", inc, LIB_HDR[i]))) return false;
-    if (!copy_file(LIB, temp_sprintf("%s/" LIB, lib))) return false;
+    if (!copy_file(LIB, temp_sprintf("%s/%s", lib, LIB))) return false;
 
     String_Builder sb = {0};
     sb_appendf(&sb, "prefix=%s\nincludedir=${prefix}/include\nlibdir=${prefix}/lib\n\n"
@@ -361,6 +452,7 @@ static bool rom_tests(Cmd *cmd) {
 
 /* every parser under the sanitizers, built straight from the sources */
 static bool fuzz(Cmd *cmd, const char *scale) {
+    if (msvc()) { nob_log(ERROR, "fuzz needs GCC or Clang"); return false; }
     cmd_append(cmd, cc(), "-std=c99", "-O1", "-g", "-fno-omit-frame-pointer",
                "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                "-o", "tests/fuzz", "tests/fuzz.c", "demo.c");
@@ -403,7 +495,8 @@ static bool dist(Cmd *cmd, const char *name) {
 
 static void clean(void) {
     static const char *files[] = {
-        "song", "play", "editor", "gbs", "song.wav", LIB, "demo.o", "s8audio.o", "miniaudio_impl.o",
+        "song", "play", "editor", "gbs", "song.wav", "libs8.a", "s8.lib", "nob.obj",
+        "demo.o", "s8audio.o", "miniaudio_impl.o", "demo.obj", "s8audio.obj", "miniaudio_impl.obj",
         "tests/run_tests", "tests/run_accuracy", "tests/romtest", "tests/cxx_check", "tests/fuzz", "gb", "tests/gb_test" };
     for (size_t i = 0; i < ARRAY_LEN(files); i++) {
         if (file_exists(files[i]) == 1) delete_file(files[i]);
@@ -411,13 +504,21 @@ static void clean(void) {
         if (file_exists(e) == 1) delete_file(e);
     }
     for (size_t i = 0; i < ARRAY_LEN(LIB_SRC); i++) {
-        const char *o = obj_of(LIB_SRC[i]);
+        const char *o = temp_sprintf("%.*so", (int)strlen(LIB_SRC[i]) - 1, LIB_SRC[i]);
         if (file_exists(o) == 1) delete_file(o);
+        o = temp_sprintf("%sbj", o);
+        if (file_exists(o) == 1) delete_file(o);
+    }
+    File_Paths objs = {0};
+    if (file_exists(MSVC_OBJ) == 1 && read_entire_dir(MSVC_OBJ, &objs)) {
+        for (size_t i = 0; i < objs.count; i++)
+            if (objs.items[i][0] != '.') delete_file(temp_sprintf(MSVC_OBJ "/%s", objs.items[i]));
+        delete_file(MSVC_OBJ);
     }
 }
 
 static int usage(const char *prog) {
-    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest | fuzz [N] | dist [NAME] | web]\n"
+    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest | fuzz [N] | dist [NAME] | web | fetch-sdl2]\n"
                     "       install/uninstall options: --prefix DIR (default /usr/local), --destdir DIR\n", prog);
     return 2;
 }
@@ -451,6 +552,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "romtest")) ok = rom_tests(&cmd);
     else if (!strcmp(what, "fuzz")) ok = fuzz(&cmd, argc_rest ? argc_rest : "1");
     else if (!strcmp(what, "dist")) ok = dist(&cmd, argc_rest ? argc_rest : "s8");
+    else if (!strcmp(what, "fetch-sdl2")) ok = fetch_sdl2(&cmd);
     else if (!strcmp(what, "web")) ok = web(&cmd);
     else return usage(prog);
     return ok ? 0 : 1;

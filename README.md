@@ -59,7 +59,27 @@ publishes that exact version.
 
 ### Windows
 
-Windows 10 and later, with MinGW-w64 (for example
+Windows 10 and later, with any of three compilers.
+
+**Visual Studio** (2022 17.5 or later, with "Desktop development with C++"), in
+its *x64 Native Tools Command Prompt*:
+
+```bat
+cl nob.c
+nob fetch-sdl2
+nob
+nob test
+```
+
+**Clang**, in the same prompt (Visual Studio's "C++ Clang tools", or LLVM's own
+installer; it uses Visual Studio's headers and libraries): the same, but begin with
+`clang -o nob.exe nob.c`. `nob` uses the compiler it was built with;
+`set CC=clang` or `set CC=cl` changes that (run `nob clean` in between).
+
+`nob fetch-sdl2` downloads SDL2, for `gb.exe`, into `third_party/` and puts `SDL2.dll` here;
+without it, the other programs are still built.
+
+**MinGW-w64** (for example
 [MSYS2](https://www.msys2.org/): `pacman -S mingw-w64-x86_64-gcc`):
 
 ```sh
@@ -68,12 +88,11 @@ CC=gcc CXX=g++ ./nob        # song.exe, play.exe, editor.exe, gbs.exe
 CC=gcc CXX=g++ ./nob test
 ```
 
-For `gb.exe`, also `pacman -S mingw-w64-x86_64-SDL2 mingw-w64-x86_64-pkgconf`,
-or point `S8_SDL2` at SDL's MinGW package: `S8_SDL2="-I.../include/SDL2 -L.../lib -lSDL2"`
-(and keep `SDL2.dll` next to `gb.exe`).
+`./nob fetch-sdl2` works here too, or set `S8_SDL2` to the options for another
+SDL2: `S8_SDL2="-I.../include/SDL2 -L.../lib -lSDL2"`.
 
 The editor, `play` and `gbs` run in the Windows console (Windows Terminal or
-the classic console). `./nob fuzz` needs a compiler with AddressSanitizer (not MinGW).
+the classic console). `./nob fuzz` is for Linux and macOS.
 
 Cross-compiling from Linux, and running the tests with wine:
 

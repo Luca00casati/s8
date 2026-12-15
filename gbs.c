@@ -46,7 +46,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <math.h>
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -55,11 +54,16 @@
 #define M_SQRT1_2 0.70710678118654752440
 #endif
 #include <time.h>
+#ifdef _MSC_VER
+#include "msvc.h"
+#else
 #include <sys/stat.h>
 #include <strings.h>
 #include <dirent.h>
+#include <unistd.h>
 #ifdef _WIN32
 #include <direct.h>                             /* mkdir */
+#endif
 #endif
 
 #define MA_NO_DECODING

@@ -15,6 +15,16 @@ static const uint8_t GAME[] = {
     0x3E,0x10, 0xE0,0x00, 0xF0,0x00, 0xEA,0x01,0xC0,
     0x18,0xEC };                                               /* again from the buttons */
 
+/* the slot of a virtual controller: real ones may be plugged in, too */
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+static int slot_of(int device) {
+    SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
+    for (int i = 0; i < MAX_PADS; i++)
+        if (pad[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad[i])) == id) return i;
+    return -1;
+}
+#endif
+
 static int seen(void) {                                        /* after two frames: the buttons the game sees */
     events(); run_frame(1); run_frame(1);
     return (~sys.wram[0] & 15) | (~sys.wram[1] & 15) << 4;
@@ -42,6 +52,8 @@ int main(int argc, char **argv) {
     snprintf(pad_file, sizeof pad_file, "%s", pads);           /* not the user's */
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
     SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+    static const char *const REAL[] = { "SDL_JOYSTICK_HIDAPI", "SDL_XINPUT_ENABLED", "SDL_DIRECTINPUT_ENABLED", "SDL_JOYSTICK_RAWINPUT", "SDL_JOYSTICK_WGI" };
+    for (int i = 0; i < COUNT(REAL); i++) SDL_setenv(REAL[i], "0", 1);      /* leave the user's controllers alone */
 
     for (int i = 1; i <= 2; i++) {                             /* the whole program, twice */
         uint8_t b = 0;
@@ -74,11 +86,12 @@ int main(int argc, char **argv) {
     if (dev < 0) printf("no virtual controller here: %s\n", SDL_GetError());
     else {
         SDL_Joystick *j;
-        CHECK(seen() == 0 && pad[0], "the controller is found when it's plugged in");
-        j = pad[0] ? SDL_GameControllerGetJoystick(pad[0]) : NULL;
+        int got = seen(), at = slot_of(dev);
+        CHECK(got == 0 && at >= 0, "the controller is found when it's plugged in");
+        j = at >= 0 ? SDL_GameControllerGetJoystick(pad[at]) : NULL;
         for (int i = 0; i < COUNT(PAD) && j; i++) {
             SDL_JoystickSetVirtualButton(j, PAD[i].b, 1);
-            int got = seen();
+            got = seen();
             CHECK(got == PAD[i].button, "controller button %d gives %02X, want %02X", PAD[i].b, got, PAD[i].button);
             SDL_JoystickSetVirtualButton(j, PAD[i].b, 0);
             CHECK(seen() == 0, "released");
@@ -96,15 +109,16 @@ int main(int argc, char **argv) {
         }
         SDL_JoystickDetachVirtual(dev);
         events();
-        CHECK(!pad[0] && paused, "unplugged: the game pauses");
+        CHECK(at >= 0 && !pad[at] && paused, "unplugged: the game pauses");
     }
 
     /* a simple NES pad that SDL doesn't know: 2 axes, 10 buttons */
     dev = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_UNKNOWN, 2, 10, 0);
     if (dev >= 0) {
         paused = 0;
-        CHECK(seen() == 0 && pad[0], "an unknown controller is used too");
-        SDL_Joystick *j = pad[0] ? SDL_GameControllerGetJoystick(pad[0]) : NULL;
+        int none = seen() == 0, at = slot_of(dev);
+        CHECK(none && at >= 0, "an unknown controller is used too");
+        SDL_Joystick *j = at >= 0 ? SDL_GameControllerGetJoystick(pad[at]) : NULL;
         static const int GUESS[4][2] = { { 1, GB_KEY_A }, { 0, GB_KEY_B }, { 8, GB_KEY_SELECT }, { 9, GB_KEY_START } };
         for (int i = 0; i < 4 && j; i++) {
             SDL_JoystickSetVirtualButton(j, GUESS[i][0], 1);
