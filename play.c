@@ -3,7 +3,7 @@
  * (For editing songs, use the tracker: ./editor)
  *
  * Build: ./nob
- * Run:   ./play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]]
+ * Run:   ./play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]] [--midi-list]
  *        (no file = built-in demo; --seconds = no UI, just play N seconds)
  *
  * Keys:  space play/stop    1-4 mute PU1/PU2/WAV/NOI    q quit
@@ -68,9 +68,10 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
         else if (!strcmp(argv[i], "--midi") && i + 1 < argc) midi = argv[++i];
+        else if (!strcmp(argv[i], "--midi-list")) { if (!s8a_midi_list()) puts("no MIDI inputs found"); return 0; }
         else if (!strcmp(argv[i], "--midi-sync")) sync = 1;
         else if (argv[i][0] != '-' && !file) file = argv[i];
-        else { fprintf(stderr, "usage: play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]]\n"); return 2; }
+        else { fprintf(stderr, "usage: play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]] [--midi-list]\n"); return 2; }
     }
 
     if (file) {

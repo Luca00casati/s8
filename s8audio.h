@@ -44,10 +44,13 @@ void s8a_live_queue(int channel, int row);   /* row or GBT_LIVE_STOP */
 void s8a_model(int model);
 void s8a_tempo(int bpm);
 
-/* MIDI input from a raw MIDI device (/dev/snd/midiC1D0, /dev/midi1) or a
- * FIFO, read on its own thread. Channels 1-4 play PU1 PU2 WAV NOI;
- * program change picks the instrument (0-63). Returns 0 or -1. */
-int  s8a_midi_open(const char *path);
+/* MIDI input. `device` is a number from s8a_midi_list, or: on Windows and
+ * macOS, part of a device's name ("keystep"); on Linux, the path of a raw
+ * MIDI device (/dev/snd/midiC1D0) or a FIFO. Channels 1-4 play PU1 PU2 WAV
+ * NOI; program change picks the instrument (0-63). Returns 0 or -1. */
+int  s8a_midi_open(const char *device);
+/* Print the MIDI inputs ("0  KeyStep 37"); returns how many. */
+int  s8a_midi_list(void);
 /* Follow MIDI clock (24 pulses per beat), Start and Stop. */
 void s8a_clock_sync(int on);
 

@@ -61,8 +61,7 @@ CC=gcc CXX=g++ ./nob test
 ```
 
 The editor, `play` and `gbs` run in the Windows console (Windows Terminal or
-the classic console). MIDI input is not available on Windows yet, and
-`./nob fuzz` needs a compiler with AddressSanitizer (not MinGW).
+the classic console). `./nob fuzz` needs a compiler with AddressSanitizer (not MinGW).
 
 Cross-compiling from Linux, and running the tests with wine:
 
@@ -225,12 +224,16 @@ Boy Color. No `.gbs` files are included: use your own.
 
 ## MIDI
 
-`editor` and `play` take MIDI input from a raw MIDI device, with no extra
-libraries:
+`editor` and `play` take MIDI input on Linux, macOS and Windows, with no
+extra libraries: raw MIDI device files on Linux, Core MIDI on macOS, the
+system MIDI API (winmm) on Windows.
 
 ```sh
-./editor song.s8 --midi /dev/snd/midiC1D0            # play notes from a keyboard
-./editor song.s8 --midi /dev/snd/midiC1D0 --midi-sync # also follow MIDI clock
+./editor --midi-list                     # the MIDI inputs, numbered
+./editor song.s8 --midi 0                # play notes from input 0
+./editor song.s8 --midi keystep          # macOS, Windows: part of the name
+./editor song.s8 --midi /dev/snd/midiC1D0 --midi-sync   # Linux: a device path;
+                                                        # also follow MIDI clock
 ```
 
 - MIDI channels 1-4 play PU1, PU2, WAV and NOI (one note at a time, like the
@@ -240,8 +243,11 @@ libraries:
   time. Start plays from the top, Stop stops. The panel shows `EXT CLK`.
 - Clock pulses are applied at the start of each audio buffer (about 10 ms),
   which is the timing resolution of the sync.
-- Any file that delivers MIDI bytes works, including a named pipe
+- On Linux, any file that delivers MIDI bytes works, including a named pipe
   (`mkfifo`), which is handy for scripting.
+- The Linux backend is tested here with real input; the Windows build is
+  tested to list and open devices (under wine), and the macOS one is built
+  by CI. Neither has been tried with a real keyboard yet.
 
 ## Use
 

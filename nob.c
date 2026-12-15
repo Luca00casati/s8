@@ -142,6 +142,10 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     /* miniaudio needs these; the library itself does not */
     if (audio && !windows()) cmd_append(cmd, "-lpthread", "-lm", "-ldl");
     if (audio && windows()) cmd_append(cmd, "-lm");
+    if (tracker_audio && windows()) cmd_append(cmd, "-lwinmm");          /* MIDI input */
+#ifdef __APPLE__
+    if (tracker_audio) cmd_append(cmd, "-framework", "CoreMIDI", "-framework", "CoreFoundation");
+#endif
     return cmd_run(cmd);
 }
 

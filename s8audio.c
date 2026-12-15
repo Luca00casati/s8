@@ -3,6 +3,8 @@
 #include "s8audio.h"
 #include "midi.h"
 #include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -207,41 +209,204 @@ void s8a_play_chain(int ch, int c)  { send(MSG_PLAY_CHAIN, ch, 0, c); }
 void s8a_play_phrase(int ch, int p) { send(MSG_PLAY_PHRASE, ch, 0, p); }
 void s8a_clock_sync(int on)         { send(MSG_SYNC, on, 0, 0); }
 
-/* ---- MIDI input thread ---- */
-#ifdef _WIN32
-/* MIDI input reads a raw MIDI device file: not on Windows (yet) */
-int s8a_midi_open(const char *path) { (void)path; return -1; }
-static void midi_close(void) {}
+/* ---- MIDI input ----
+   Three backends: raw MIDI device files on Linux and other Unixes, winmm on
+   Windows, Core MIDI on macOS. Each has one input thread (the system's
+   callback thread, or ours), the only producer of midi_q. */
+static MidiParser midi_parser;
+
+static void midi_feed(const uint8_t *b, int n) {
+    for (int i = 0; i < n; i++) {
+        MidiEvent ev;
+        if (!midi_parse(&midi_parser, b[i], &ev)) continue;
+        Msg m = { .type = MSG_MIDI, .a = (int16_t)ev.type, .b = (int16_t)ev.channel,
+                  .c = (int16_t)ev.data1, .offset = (uint32_t)ev.data2 };
+        q_push(&midi_q, &m);                          /* full: drop (audio stalled) */
+    }
+}
+
+/* device spec: a number (index in the list), else part of the name */
+static int spec_index(const char *spec) {
+    if (!*spec) return -1;
+    for (const char *p = spec; *p; p++) if (*p < '0' || *p > '9') return -1;
+    return atoi(spec);
+}
+#if defined(_WIN32) || defined(__APPLE__)
+static int name_matches(const char *name, const char *spec) {
+    size_t n = strlen(spec);
+    for (const char *p = name; *p; p++) {
+        size_t k = 0;
+        while (k < n && p[k]) {
+            char a = p[k], b = spec[k];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+            if (a != b) break;
+            k++;
+        }
+        if (k == n) return 1;
+    }
+    return 0;
+}
+#endif
+
+#if defined(_WIN32)
+#include <mmsystem.h>
+static HMIDIIN midi_in;
+
+static void CALLBACK midi_cb(HMIDIIN h, UINT msg, DWORD_PTR inst, DWORD_PTR p1, DWORD_PTR p2) {
+    (void)h; (void)inst; (void)p2;
+    if (msg != MIM_DATA) return;                      /* SysEx (MIM_LONGDATA): ignored */
+    uint8_t b[3] = { (uint8_t)p1, (uint8_t)(p1 >> 8), (uint8_t)(p1 >> 16) };
+    midi_feed(b, midi_message_length(b[0]));
+}
+
+int s8a_midi_list(void) {
+    UINT n = midiInGetNumDevs();
+    for (UINT i = 0; i < n; i++) {
+        MIDIINCAPSA caps;
+        if (midiInGetDevCapsA(i, &caps, sizeof caps) == MMSYSERR_NOERROR) printf("%u  %s\n", i, caps.szPname);
+    }
+    return (int)n;
+}
+
+int s8a_midi_open(const char *spec) {
+    UINT n = midiInGetNumDevs();
+    int id = spec_index(spec);
+    for (UINT i = 0; id < 0 && i < n; i++) {
+        MIDIINCAPSA caps;
+        if (midiInGetDevCapsA(i, &caps, sizeof caps) == MMSYSERR_NOERROR && name_matches(caps.szPname, spec)) id = (int)i;
+    }
+    if (id < 0 || (UINT)id >= n) return -1;
+    midi_parser_init(&midi_parser);
+    if (midiInOpen(&midi_in, (UINT)id, (DWORD_PTR)midi_cb, 0, CALLBACK_FUNCTION) != MMSYSERR_NOERROR) { midi_in = NULL; return -1; }
+    midiInStart(midi_in);
+    return 0;
+}
+
+static void midi_close(void) {
+    if (!midi_in) return;
+    midiInStop(midi_in);
+    midiInReset(midi_in);
+    midiInClose(midi_in);
+    midi_in = NULL;
+}
+
+#elif defined(__APPLE__)
+#include <CoreMIDI/CoreMIDI.h>
+static MIDIClientRef midi_client;
+static MIDIPortRef midi_port;
+static MIDIEndpointRef midi_src;
+
+static void midi_read(const MIDIPacketList *list, void *a, void *b) {
+    (void)a; (void)b;
+    const MIDIPacket *p = &list->packet[0];
+    for (UInt32 i = 0; i < list->numPackets; i++) {
+        midi_feed(p->data, p->length);
+        p = MIDIPacketNext(p);
+    }
+}
+
+static void source_name(MIDIEndpointRef src, char *buf, size_t size) {
+    CFStringRef s = NULL;
+    buf[0] = 0;
+    if (MIDIObjectGetStringProperty(src, kMIDIPropertyDisplayName, &s) == noErr && s) {
+        CFStringGetCString(s, buf, (CFIndex)size, kCFStringEncodingUTF8);
+        CFRelease(s);
+    }
+}
+
+int s8a_midi_list(void) {
+    ItemCount n = MIDIGetNumberOfSources();
+    for (ItemCount i = 0; i < n; i++) {
+        char name[128];
+        source_name(MIDIGetSource(i), name, sizeof name);
+        printf("%lu  %s\n", (unsigned long)i, name);
+    }
+    return (int)n;
+}
+
+int s8a_midi_open(const char *spec) {
+    ItemCount n = MIDIGetNumberOfSources();
+    long id = spec_index(spec);
+    for (ItemCount i = 0; id < 0 && i < n; i++) {
+        char name[128];
+        source_name(MIDIGetSource(i), name, sizeof name);
+        if (name_matches(name, spec)) id = (long)i;
+    }
+    if (id < 0 || (ItemCount)id >= n) return -1;
+    midi_parser_init(&midi_parser);
+    if (MIDIClientCreate(CFSTR("s8"), NULL, NULL, &midi_client) != noErr) return -1;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    OSStatus st = MIDIInputPortCreate(midi_client, CFSTR("s8 in"), midi_read, NULL, &midi_port);
+#pragma clang diagnostic pop
+    if (st != noErr) { MIDIClientDispose(midi_client); midi_client = 0; return -1; }
+    midi_src = MIDIGetSource((ItemCount)id);
+    if (MIDIPortConnectSource(midi_port, midi_src, NULL) != noErr) {
+        MIDIClientDispose(midi_client);
+        midi_client = 0;
+        return -1;
+    }
+    return 0;
+}
+
+static void midi_close(void) {
+    if (!midi_client) return;
+    MIDIPortDisconnectSource(midi_port, midi_src);
+    MIDIClientDispose(midi_client);
+    midi_client = 0;
+}
+
 #else
+#include <dirent.h>
 static pthread_t midi_thread;
 static atomic_int midi_run;
 static int midi_fd = -1, midi_started;
 
 static void *midi_main(void *arg) {
     (void)arg;
-    MidiParser mp;
-    midi_parser_init(&mp);
     uint8_t buf[256];
     while (atomic_load(&midi_run)) {
         struct pollfd pfd = { midi_fd, POLLIN, 0 };
         if (poll(&pfd, 1, 50) <= 0) continue;
         ssize_t n = read(midi_fd, buf, sizeof buf);
-        if (n <= 0) {                                 /* FIFO without writer: wait */
-            sleep_ms(10);
-            continue;
-        }
-        for (ssize_t i = 0; i < n; i++) {
-            MidiEvent ev;
-            if (!midi_parse(&mp, buf[i], &ev)) continue;
-            Msg m = { .type = MSG_MIDI, .a = (int16_t)ev.type, .b = (int16_t)ev.channel,
-                      .c = (int16_t)ev.data1, .offset = (uint32_t)ev.data2 };
-            q_push(&midi_q, &m);                      /* full: drop (audio stalled) */
-        }
+        if (n <= 0) { sleep_ms(10); continue; }      /* FIFO without writer: wait */
+        midi_feed(buf, (int)n);
     }
     return NULL;
 }
 
-int s8a_midi_open(const char *path) {
+/* raw MIDI device files: ALSA's /dev/snd/midiC*D*, OSS's /dev/midi* */
+static int list_dir(const char *dir, const char *prefix, int n, const char *spec, char *found, size_t size) {
+    DIR *d = opendir(dir);
+    if (!d) return n;
+    for (struct dirent *e; (e = readdir(d)); ) {
+        if (strncmp(e->d_name, prefix, strlen(prefix))) continue;
+        char path[300];
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (!spec) printf("%d  %s\n", n, path);
+        else if (spec_index(spec) == n && !found[0]) snprintf(found, size, "%s", path);
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+
+int s8a_midi_list(void) {
+    int n = list_dir("/dev/snd", "midi", 0, NULL, NULL, 0);
+    return list_dir("/dev", "midi", n, NULL, NULL, 0);
+}
+
+int s8a_midi_open(const char *spec) {
+    char path[300] = "";
+    if (spec_index(spec) >= 0) {                      /* a number from --midi list */
+        int n = list_dir("/dev/snd", "midi", 0, spec, path, sizeof path);
+        list_dir("/dev", "midi", n, spec, path, sizeof path);
+        if (!path[0]) return -1;
+    } else {
+        snprintf(path, sizeof path, "%s", spec);      /* a path: device or FIFO */
+    }
+    midi_parser_init(&midi_parser);
     midi_fd = open(path, O_RDONLY | O_NONBLOCK);
     if (midi_fd < 0) return -1;
     atomic_store(&midi_run, 1);

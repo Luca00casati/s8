@@ -42,3 +42,13 @@ int midi_parse(MidiParser *p, uint8_t b, MidiEvent *ev) {
     }
     return 0;                                /* other messages: ignored */
 }
+
+int midi_message_length(uint8_t status) {
+    if (status >= 0xF8 || status == 0xF6 || status == 0xF0 || status == 0xF7) return 1;   /* realtime, tune, SysEx */
+    if (status == 0xF1 || status == 0xF3) return 2;                  /* time code, song select */
+    if (status == 0xF2) return 3;                                    /* song position */
+    switch (status & 0xF0) {
+    case 0xC0: case 0xD0: return 2;                                  /* program, channel pressure */
+    default: return 3;                                               /* notes, CC, bend... */
+    }
+}

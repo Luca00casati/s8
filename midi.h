@@ -27,6 +27,8 @@ typedef struct {
 } MidiParser;
 
 void midi_parser_init(MidiParser *p);
+/* Bytes in a message starting with this status byte (1-3; SysEx: 1). */
+int  midi_message_length(uint8_t status);
 /* Returns 1 and fills *ev when `byte` completes an event, else 0.
  * Note-on with velocity 0 is reported as MIDI_NOTE_OFF. */
 int  midi_parse(MidiParser *p, uint8_t byte, MidiEvent *ev);

@@ -225,9 +225,10 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cgb")) cgb = 1;
         else if (!strcmp(argv[i], "--midi") && i + 1 < argc) midi = argv[++i];
+        else if (!strcmp(argv[i], "--midi-list")) { if (!s8a_midi_list()) puts("no MIDI inputs found"); return 0; }
         else if (!strcmp(argv[i], "--midi-sync")) sync = 1;
         else if (argv[i][0] != '-' && !file) file = argv[i];
-        else { fprintf(stderr, "usage: editor [song.s8] [--cgb] [--midi DEVICE [--midi-sync]]\n"); return 2; }
+        else { fprintf(stderr, "usage: editor [song.s8] [--cgb] [--midi DEVICE [--midi-sync]] [--midi-list]\n"); return 2; }
     }
     if (!term_is_tty()) { fprintf(stderr, "editor needs a terminal\n"); return 1; }
 

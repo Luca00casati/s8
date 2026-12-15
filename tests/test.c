@@ -298,6 +298,9 @@ static void test_stems(void) {
 }
 
 static void test_midi_parser(void) {
+    CHECK(midi_message_length(0x90) == 3 && midi_message_length(0xC3) == 2 && midi_message_length(0xD0) == 2 &&
+          midi_message_length(0xF8) == 1 && midi_message_length(0xF2) == 3 && midi_message_length(0xF3) == 2,
+          "MIDI message lengths (for winmm short messages)");
     /* note on C4, running-status note on E4 with a clock byte in the middle,
        velocity-0 note off, SysEx (ignored), program change, note off, start */
     static const uint8_t bytes[] = {
