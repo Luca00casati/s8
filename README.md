@@ -392,7 +392,12 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 
 Every push is built and tested on Linux, macOS and Windows by GitHub Actions
 (`.github/workflows/ci.yml`): the build, `./nob test` and blargg's ROMs
-everywhere, plus a fuzzing run and an install on Linux and macOS.
+everywhere, plus an editor session, a fuzzing run and an install on Linux
+and macOS.
+
+`python3 tests/editor_test.py` types a whole session into the real editor in
+a pseudo-terminal (notes, undo, blocks, every screen, playback, saving,
+exports) and checks what it draws and the files it writes.
 
 `./nob fuzz [SCALE]` feeds about 20,000 malformed inputs (times SCALE) to
 every parser (`.s8`, `.m3u`, `.gbs`, ROMs, `.vgm`/`.vgz`, gzip, MIDI, `.wav`,
