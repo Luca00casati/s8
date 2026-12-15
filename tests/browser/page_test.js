@@ -14,7 +14,13 @@ const FIREFOX = process.env.FIREFOX || ["/usr/bin/firefox", "/Applications/Firef
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 
 let failed = 0;
-function check(ok, what) { console.log((ok ? "ok    " : "FAIL  ") + what); if (!ok) failed++; }
+function report(what) {                                 // on the run's page, readable without the log
+  if (process.env.GITHUB_ACTIONS) console.log("::error title=page_test.js::" + what.replace(/%/g, "%25").replace(/\n/g, "%0A"));
+}
+function check(ok, what) {
+  console.log((ok ? "ok    " : "FAIL  ") + what);
+  if (!ok) { failed++; report(what); }
+}
 
 // a .gbs with three tracks: a tone, silence (the player skips it after 3 s), a tone
 function tinyGbs() {
@@ -116,4 +122,4 @@ async function main() {
   console.log(failed ? failed + " checks FAILED" : "page ok");
   process.exit(failed ? 1 : 0);
 }
-main().catch(e => { console.error(e); process.exit(1); });
+main().catch(e => { console.error(e); report(String(e.stack || e)); process.exit(1); });

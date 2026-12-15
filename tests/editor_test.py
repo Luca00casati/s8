@@ -7,7 +7,7 @@ on the screen. From the repository root, after ./nob (Linux, macOS):
 
     python3 tests/editor_test.py [-v]          (-v: show the screen each step)
 """
-import codecs, fcntl, os, pty, re, select, shutil, struct, sys, tempfile, termios, time
+import codecs, fcntl, os, pty, re, select, shutil, struct, sys, tempfile, termios, time, traceback
 
 EDITOR = os.path.abspath("editor")
 VERBOSE = "-v" in sys.argv
@@ -95,8 +95,8 @@ class Editor:
         end = time.time() + seconds
         while not test():
             if time.time() > end or not self.alive:
-                print(self.screen())
-                raise SystemExit("FAIL  %s%s" % (what, "" if self.alive else " (the editor has exited)"))
+                raise SystemExit("FAIL  %s%s\n%s\nlast output: %r" % (
+                    what, "" if self.alive else " (the editor has exited)", self.screen(), self.raw))
             self.pump(0.05)
         print("ok    " + what)
         if VERBOSE:
@@ -130,15 +130,15 @@ class Editor:
         self.until(what, lambda: not self.alive or self.pump(0.05))
         status = os.waitpid(self.pid, 0)[1]
         check("with status 0", os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0)
-        check("and the terminal restored", self.raw.rstrip().endswith("\x1b[?25h\x1b[?1049l"))
+        check("and the terminal restored", self.raw.rstrip().endswith("\x1b[?25h\x1b[?1049l"), self.raw[-80:])
         os.close(self.fd)
 
 
-def check(what, ok):
+def check(what, ok, seen=""):
     global checks
     checks += 1
     if not ok:
-        raise SystemExit("FAIL  " + what)
+        raise SystemExit("FAIL  " + what + (" - got %r" % seen if seen else ""))
     print("ok    " + what)
 
 
@@ -279,4 +279,10 @@ def main():
     print("editor ok: %d checks" % checks)
 
 
-main()
+try:
+    main()
+except BaseException as err:
+    if os.environ.get("GITHUB_ACTIONS"):            # on the run's page, readable without the log
+        text = str(err) if isinstance(err, SystemExit) else traceback.format_exc()
+        print("::error title=editor_test.py::" + text.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+    raise
