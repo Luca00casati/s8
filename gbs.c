@@ -9,10 +9,14 @@
  *                                           A one-track .m3u (as in most rips)
  *                                           plays the whole folder from there.
  *   ./gbs FOLDER                            play all the .m3u files in a folder
+ *   ./gbs GAME.gb [track]                   find the music in a game's ROM (takes
+ *                                           up to a minute) and play it
  *   ./gbs FILE.vgm|FILE.vgz                 play a VGM log (once + one loop, faded)
  *   ... -o out.wav [-s N]                   render instead (one track/entry;
  *                                           -s seconds, default: entry length
  *                                           or 120)
+ *   ... -o FOLDER/                          render every track into a folder
+ *   --effects                               GAME.gb: the sound effects too
  *   --cgb                                   run as a Game Boy Color
  *   --cgb-filter                            use Pan Docs' CGB output filter (much
  *                                           less bass) instead of the DMG one that
@@ -28,6 +32,7 @@
  */
 #define _DEFAULT_SOURCE
 #include "gbsys.h"
+#include "gbrip.h"
 #include "gbtrack.h"                            /* gbt_write_wav */
 #include "m3u.h"
 #include "vgm.h"
@@ -48,6 +53,9 @@
 #include <sys/stat.h>
 #include <strings.h>
 #include <dirent.h>
+#ifdef _WIN32
+#include <direct.h>                             /* mkdir */
+#endif
 
 #define MA_NO_DECODING
 #define MA_NO_ENCODING
@@ -66,7 +74,8 @@
 
 /* ---------------- what to play ---------------- */
 static M3uEntry entries[MAX_ENTRIES];
-static int n_entries, is_playlist, cgb, cgb_filter;
+static int n_entries, is_playlist, cgb, cgb_filter, effects;
+static int open_ended;                          /* no length known: fade once it has looped */
 static char base_dir[1024];                     /* playlist directory */
 static char loaded_file[1400];                  /* .gbs currently in `sys` */
 
@@ -93,6 +102,11 @@ static void tone_init(void) {
     } else highcut_hz = 0;
 }
 static char cur_title[160];
+
+static int is_rom(const char *path) {
+    size_t n = strlen(path);
+    return (n > 3 && !strcasecmp(path + n - 3, ".gb")) || (n > 4 && !strcasecmp(path + n - 4, ".gbc"));
+}
 
 /* clear-line prefix, only when writing to a terminal */
 static const char *clr(FILE *f) { return isatty(fileno(f)) ? "\r\x1b[K" : ""; }
@@ -129,6 +143,8 @@ static void to_utf8(const char *in, char *out, size_t size) {
     out[o] = 0;
 }
 
+static void rip_log(void *user, const char *line) { (void)user; fprintf(stderr, "  %s\n", line); }
+
 /* load entry i (reading its .gbs only when it changes); 0 or -1 */
 static int load_entry(int i, int seconds_override) {
     const M3uEntry *e = &entries[i];
@@ -154,8 +170,20 @@ static int load_entry(int i, int seconds_override) {
         long size;
         uint8_t *data = read_file(path, &size);
         if (!data) { fprintf(stderr, "%scannot read %s\n", clr(stderr), path); return -1; }
-        int r = gb_sys_load_gbs(&sys, data, (size_t)size, RATE);
-        free(data);
+        int r;
+        if (is_rom(path)) {
+            fprintf(stderr, "looking for the music in this game, up to a minute...\n");
+            r = gb_rip(&sys, data, (size_t)size, RATE, rip_log, NULL);
+            free(data);
+            if (r <= 0) {
+                fprintf(stderr, r ? "%s: not a Game Boy ROM\n" : "%s: no music found; this doesn't work for every game\n", path);
+                return -1;
+            }
+            r = 0;
+        } else {
+            r = gb_sys_load_gbs(&sys, data, (size_t)size, RATE);
+            free(data);
+        }
         if (r) { fprintf(stderr, "%s%s: not a supported .gbs file\n", clr(stderr), path); return -1; }
         if (cgb) gb_sys_set_cgb(&sys, 1);
         snprintf(loaded_file, sizeof loaded_file, "%s", path);
@@ -164,6 +192,7 @@ static int load_entry(int i, int seconds_override) {
     gb_sys_start_track(&sys, track);
     if (cgb_filter) gb_apu_set_output_filter(&sys.apu, GB_MODEL_CGB);    /* Pan Docs' CGB factor */
     pos = 0;
+    open_ended = seconds_override <= 0 && e->time_ms < 0;
     atomic_store(&pos_pub, 0);
     if (seconds_override > 0) { play_frames = (long long)seconds_override * RATE; fade_frames = 0; }
     else if (e->time_ms >= 0) {
@@ -177,6 +206,10 @@ static int load_entry(int i, int seconds_override) {
         snprintf(raw, sizeof raw, "%s", e->title);
         char *sep = strstr(raw, " - ");
         if (sep && sep != raw) *sep = 0;
+    } else if (sys.ripped) {                     /* the game's own number for it */
+        int bank, id = gb_rip_id(&sys, track, &bank);
+        int n = snprintf(raw, sizeof raw, "%s $%02X", track < gb_rip_music(&sys) ? "Song" : "Effect", (unsigned)id);
+        if (bank >= 0) snprintf(raw + n, sizeof raw - (size_t)n, " bank %d", bank);
     } else snprintf(raw, sizeof raw, "Track %d", track + 1);
     to_utf8(raw, cur_title, sizeof cur_title);
     atomic_store(&finished, 0);
@@ -186,7 +219,10 @@ static int load_entry(int i, int seconds_override) {
 /* render the next block of the current entry, with the fade-out */
 static void render(int16_t *out, int frames) {
     if (is_vgm) vgm_render(&vgm, out, frames);
-    else gb_sys_run(&sys, out, frames);
+    else {
+        gb_sys_run(&sys, out, frames);
+        if (open_ended && pos < play_frames && gb_sys_looped(&sys)) { play_frames = pos; open_ended = 0; }
+    }
     if (lowcut_hz > 0 || highcut_hz > 0)                /* output tone */
         for (int i = 0; i < 2 * frames; i++) {
             int ch = i & 1;
@@ -315,8 +351,51 @@ static int load_album(const char *dir, const char *first) {
     return n_entries ? start : -1;
 }
 
+/* render the current entry to a .wav; 0 or -1 */
+static int write_entry(int i, const char *wav) {
+    if (play_frames < 0) { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = 0; }
+    int frames = (int)(play_frames + fade_frames), done = 0, trim = open_ended;
+    int16_t *pcm = malloc((size_t)frames * 4 + 4);
+    if (!pcm) return -1;
+    while (done < frames && !(trim && atomic_load(&finished))) {
+        int n = frames - done < 4096 ? frames - done : 4096;
+        render(pcm + 2 * done, n);
+        done += n;
+    }
+    int r = gbt_write_wav(wav, pcm, done, RATE);
+    free(pcm);
+    if (r) { perror(wav); return -1; }
+    char t[32];
+    fmt_time(done, t);
+    printf("%d/%d %s: wrote %s (%s)\n", i + 1, n_entries, cur_title, wav, t);
+    return 0;
+}
+
+/* every entry into a folder, as "01 Title.wav" */
+static int write_all(const char *dir, int seconds) {
+#ifdef _WIN32
+    mkdir(dir);
+#else
+    mkdir(dir, 0777);                            /* may exist already */
+#endif
+    size_t l = strlen(dir);
+    int bad = 0;
+    for (int i = 0; i < n_entries; i++) {
+        char name[160], path[1600];
+        if (load_entry(i, seconds)) { bad = 1; continue; }
+        int k = 0;                               /* $ is trouble in a shell */
+        for (const char *c = cur_title; *c; c++) if (*c != '$') name[k++] = *c;
+        name[k] = 0;
+        for (char *c = name; *c; c++) if (strchr("/\\:*?\"<>|", *c) || (unsigned char)*c < 32) *c = '_';
+        snprintf(path, sizeof path, "%s%s%02d %s.wav", dir, l && dir[l - 1] == '/' ? "" : "/", i + 1, name);
+        if (write_entry(i, path)) return -1;
+    }
+    return bad ? -1 : 0;
+}
+
 static int usage(void) {
-    fprintf(stderr, "usage: gbs FILE.gbs|LIST.m3u|FOLDER [track|entry] [-o out.wav [-s seconds]] [--cgb] [--cgb-filter]\n"
+    fprintf(stderr, "usage: gbs FILE.gbs|GAME.gb|LIST.m3u|FOLDER [track|entry] [-o out.wav|FOLDER/ [-s seconds]]\n"
+                    "           [--effects] [--cgb] [--cgb-filter]\n"
                     "           [--tone raw|player|speaker] [--lowcut HZ] [--highcut HZ]\n");
     return 2;
 }
@@ -327,6 +406,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) seconds = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--effects")) effects = 1;
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
         else if (!strcmp(argv[i], "--cgb-filter")) cgb_filter = 1;
         else if (!strcmp(argv[i], "--tone") && i + 1 < argc) {
@@ -346,6 +426,7 @@ int main(int argc, char **argv) {
     tone_init();
 
     size_t fl = strlen(file);
+    struct stat stt;
     if (fl > 4 && (!strcasecmp(file + fl - 4, ".vgm") || !strcasecmp(file + fl - 4, ".vgz"))) {
         long size;
         uint8_t *data = read_file(file, &size);
@@ -365,7 +446,6 @@ int main(int argc, char **argv) {
         printf("VGM %X.%02X%s\n", vgm.version >> 8, vgm.version & 0xFF, vgm.loop ? ", loops" : "");
         goto play;
     }
-    struct stat stt;
     int is_dir = stat(file, &stt) == 0 && S_ISDIR(stt.st_mode);
     is_playlist = is_dir || (fl > 4 && (!strcmp(file + fl - 4, ".m3u") || !strcmp(file + fl - 4, ".M3U")));
     if (is_dir) {                                /* a folder: all its playlists */
@@ -407,6 +487,7 @@ int main(int argc, char **argv) {
         entries[0].time_ms = entries[0].fade_ms = -1;
         n_entries = 1;
         if (load_entry(0, seconds)) return 1;
+        if (sys.ripped && !effects && gb_rip_music(&sys)) sys.gbs.tracks = gb_rip_music(&sys);
         n_entries = sys.gbs.tracks < MAX_ENTRIES ? sys.gbs.tracks : MAX_ENTRIES;
         for (int t = 0; t < n_entries; t++) {
             M3uEntry e = entries[0];
@@ -425,26 +506,20 @@ int main(int argc, char **argv) {
     char t1[100], t2[100], t3[100];
     to_utf8(sys.gbs.title, t1, sizeof t1); to_utf8(sys.gbs.author, t2, sizeof t2);
     to_utf8(sys.gbs.copyright, t3, sizeof t3);
-    printf("%s\n%s\n%s\n", t1, t2, t3);
-    printf("%d %s, play driven by %s%s\n", n_entries, is_playlist ? "playlist entries" : "tracks",
+    if (sys.ripped) printf("%s\n", t1);
+    else printf("%s\n%s\n%s\n", t1, t2, t3);
+    if (sys.ripped) printf("%d tracks found in the ROM%s\n", n_entries, effects ? "" : " (--effects adds the sound effects)");
+    else printf("%d %s, play driven by %s%s\n", n_entries, is_playlist ? "playlist entries" : "tracks",
            (sys.gbs.tac & 4) ? "the timer" : "vblank", (sys.gbs.tac & 0x80) ? ", CGB double speed" : "");
     }
 play:
 
-    if (wav) {                                   /* offline render of one entry */
-        if (play_frames < 0) { play_frames = (long long)DEFAULT_SECONDS * RATE; fade_frames = 0; }
-        int frames = (int)(play_frames + fade_frames);
-        int16_t *pcm = malloc((size_t)frames * 4);
-        if (!pcm) return 1;
-        render(pcm, frames);
-        int r = gbt_write_wav(wav, pcm, frames, RATE);
-        free(pcm);
+    if (wav) {                                   /* offline: one entry, or all into a folder */
+        size_t wl = strlen(wav);
+        int dir = (wl && (wav[wl - 1] == '/' || wav[wl - 1] == '\\')) || (stat(wav, &stt) == 0 && S_ISDIR(stt.st_mode));
+        int r = dir ? write_all(wav, seconds) : write_entry(start, wav);
         gb_sys_free(&sys);
-        if (r) { perror(wav); return 1; }
-        char t[32];
-        fmt_time(frames, t);
-        printf("%d/%d %s: wrote %s (%s)\n", start + 1, n_entries, cur_title, wav, t);
-        return 0;
+        return r ? 1 : 0;
     }
 
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);

@@ -25,13 +25,18 @@ typedef struct {
     uint8_t tma, tac;
 } GbsInfo;
 
-typedef struct {
+typedef struct GbSys GbSys;
+struct GbSys {
     GbCpu cpu;
     GbApu apu;
     uint8_t *rom;                     /* whole cartridge image (malloc'd) */
     size_t rom_size;
     int rom_bank, banks;
-    uint8_t vram[0x2000], wram[0x2000], eram[0x2000], oam[0xA0], hram[0x7F];
+    int mbc;                          /* 0 none (or .gbs), 1, 2, 3, 5 */
+    int bank_lo, bank_hi, ram_bank;   /* as written to the MBC's registers */
+    uint8_t vram[0x2000], wram[0x2000], eram[0x8000], oam[0xA0], hram[0x7F];
+    uint8_t keys;                     /* buttons held: GB_KEY_* */
+    int stat_line;                    /* LCD interrupt line, for its rising edge */
     uint8_t io[0x80], ie;
     uint16_t div;                     /* internal 16-bit divider; DIV = div >> 8 */
     uint8_t tima, tma, tac;
@@ -53,15 +58,25 @@ typedef struct {
     GbsInfo gbs;
     uint8_t *seen;                    /* a bit per ROM byte read by this track */
     uint64_t new_at;                  /* real_clock of the last first-time read */
-} GbSys;
+    /* no sound chip, for speed: its register writes go here instead */
+    void (*sound_write)(void *user, uint16_t addr, uint8_t v);
+    void *sound_user;
+    /* music found in a plain ROM (gbrip.h): how to start and play it */
+    struct GbRipped *ripped;
+    void (*rip_start)(GbSys *s, int track);
+    void (*rip_step)(GbSys *s);
+};
 
-/* Load a cartridge ROM (e.g. a test ROM) and reset. Returns 0 or -1. */
+enum { GB_KEY_RIGHT = 1, GB_KEY_LEFT = 2, GB_KEY_UP = 4, GB_KEY_DOWN = 8,
+       GB_KEY_A = 16, GB_KEY_B = 32, GB_KEY_SELECT = 64, GB_KEY_START = 128 };
+
+/* Load a cartridge ROM (MBC1, 2, 3, 5) and reset. Returns 0 or -1. */
 int  gb_sys_load_rom(GbSys *s, const uint8_t *data, size_t size, int sample_rate);
 /* Load a .gbs file and start its first track. Returns 0 or -1. */
 int  gb_sys_load_gbs(GbSys *s, const uint8_t *data, size_t size, int sample_rate);
-/* .gbs: restart with another track (0-based). */
+/* .gbs, or after gb_rip(): restart with another track (0-based). */
 void gb_sys_start_track(GbSys *s, int track);
-/* .gbs: has the track gone round its loop? True once it has read no new ROM
+/* The same: has the track gone round its loop? True once it has read no new ROM
  * byte (no new song data) for as long as it took to see all of it, and for at
  * least 10 seconds: about twice through the music. */
 int  gb_sys_looped(const GbSys *s);

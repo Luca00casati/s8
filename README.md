@@ -15,7 +15,7 @@ A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
 - **`gbcpu` / `gbsys`**: the Game Boy CPU (SM83, M-cycle accurate) and enough
   of the machine to run sound code: memory, banking, timer, interrupts.
 - **`gbs`**: a player for Game Boy music: `.gbs` files (run on the emulated
-  CPU), their `.m3u` playlists, and `.vgm` / `.vgz` register logs.
+  CPU), their `.m3u` playlists, the music inside plain `.gb` game ROMs, and `.vgm` / `.vgz` register logs.
 
 **New here?** [`docs/TUTORIAL.md`](docs/TUTORIAL.md) walks you through making
 a first song, and [`examples/first_song.s8`](examples/first_song.s8) is the
@@ -255,6 +255,8 @@ the same in libgme as in `./gbs` (timing identical, level within 3%).
 ./gbs "music/01 Title.m3u"          # play a playlist (see below)
 ./gbs music/                        # play every .m3u in a folder, in order
 ./gbs list.m3u 4 -o t4.wav          # render entry 4 with its length and fade
+./gbs game.gb                       # find the music in a game's ROM and play it
+./gbs game.gb -o music/             # ... or render all of it, a .wav per song
 ./gbs song.vgz                      # a VGM log: once, one more loop, then fade
 ```
 
@@ -290,6 +292,25 @@ that ask for double speed run as a CGB at double CPU speed (timer and DIV
 too; sound and video keep real time), and drivers that switch speed
 themselves with KEY1 + STOP work as well. `--cgb` runs any file on a Game
 Boy Color. No `.gbs` files are included: use your own.
+
+### Music straight from a game (`.gb`)
+
+A ROM has no list of songs, so `gbs` (and `gbrip.h` in the library) finds them
+by experiment, in up to a minute: it runs the game, pressing buttons, and
+watches which routine writes to the sound chip every frame and how the game
+asks it for a song. Then it tries every song number, keeps those that play
+new data, and sorts music from sound effects (`--effects` adds those). Tracks
+are named by the game's own numbers (`Song $C3 bank 31`).
+
+`-o FOLDER/` renders every track (this works for `.gbs` and playlists too).
+Without a known length, a track fades once it has gone round its loop twice.
+
+It was tried on three games: Pokemon Blue, Kirby's Pinball Land and Super
+Mario Land 2. In Pokemon Blue, 50 of the 51 tracks of a `.gbs` rip came out
+with the same notes and timing. It won't work for every game: it needs a
+player that runs about once a frame or more, and songs chosen by a number in
+register A or in one variable. Games for the Game Boy Color only aren't
+supported. No ROMs are included: use your own.
 
 ## MIDI
 

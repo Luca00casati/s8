@@ -9,6 +9,7 @@
 #include "../demo.h"
 #include "../midi.h"
 #include "../gbsys.h"
+#include "../gbrip.h"
 #include "../m3u.h"
 #include "../inflate.h"
 #include "../vgm.h"
@@ -923,6 +924,94 @@ static int example_hash(void) {
     return 0;
 }
 
+/* a made-up game: 4 songs, a routine that starts one by number (0 = stop), a
+   player called every vblank, and a main loop that changes the song */
+static void test_rip(void) {
+    static uint8_t rom[0x8000];
+    static const uint8_t vblank[] = { 0xF5, 0xE5, 0xCD, 0x00, 0x03, 0xE1, 0xF1, 0xD9 };
+    static const uint8_t entry[] = {
+        0x31, 0xFE, 0xDF, 0x3E, 0x80, 0xE0, 0x26, 0x3E, 0xFF, 0xE0, 0x25, 0x3E, 0x77, 0xE0, 0x24,
+        0x3E, 0x01, 0xE0, 0xFF, 0xCD, 0x00, 0x02, 0xFB,
+        0x76, 0x21, 0x10, 0xC0, 0x34, 0x20, 0xF9,           /* loop: HALT; every 256 frames: */
+        0xFA, 0x11, 0xC0, 0x3C, 0xE6, 0x03, 0xEA, 0x11, 0xC0, 0xCD, 0x00, 0x02, 0x18, 0xEB };
+    static const uint8_t start[] = {                        /* A = song */
+        0xFE, 0x05, 0x38, 0x01, 0xAF, 0xB7, 0x20, 0x04, 0xEA, 0x01, 0xC0, 0xC9,
+        0x3D, 0x87, 0x5F, 0x16, 0x00, 0x21, 0x00, 0x04, 0x19, 0x2A, 0xEA, 0x00, 0xC0, 0xEA, 0x03, 0xC0,
+        0x7E, 0xEA, 0x01, 0xC0, 0xEA, 0x04, 0xC0, 0x3E, 0x01, 0xEA, 0x02, 0xC0, 0xC9 };
+    static const uint8_t player[] = {
+        0xFA, 0x01, 0xC0, 0xB7, 0xC8, 0x67, 0x21, 0x02, 0xC0, 0x35, 0xC0, 0x36, 0x06,   /* timer */
+        0xFA, 0x00, 0xC0, 0x6F, 0xFA, 0x01, 0xC0, 0x67, 0x7E, 0xB7, 0x20, 0x09,         /* 0 ends: loop */
+        0xFA, 0x03, 0xC0, 0x6F, 0xFA, 0x04, 0xC0, 0x67, 0x7E,
+        0xE0, 0x13, 0xE0, 0x18, 0x3E, 0xF0, 0xE0, 0x12, 0xE0, 0x17, 0x3E, 0x85, 0xE0, 0x14, 0x3E, 0x86, 0xE0, 0x19,
+        0x23, 0x7D, 0xEA, 0x00, 0xC0, 0x7C, 0xEA, 0x01, 0xC0, 0xC9 };
+    memset(rom, 0, sizeof rom);
+    memcpy(rom + 0x40, (const uint8_t[]){ 0xC3, 0x80, 0x00 }, 3);
+    memcpy(rom + 0x80, vblank, sizeof vblank);
+    memcpy(rom + 0x100, (const uint8_t[]){ 0x00, 0xC3, 0x50, 0x01 }, 4);
+    memcpy(rom + 0x134, "TEST GAME", 9);
+    memcpy(rom + 0x150, entry, sizeof entry);
+    memcpy(rom + 0x200, start, sizeof start);
+    memcpy(rom + 0x300, player, sizeof player);
+    for (int i = 0; i < 4; i++) {
+        int at = 0x500 + 0x40 * i;
+        rom[0x400 + 2 * i] = (uint8_t)at; rom[0x401 + 2 * i] = (uint8_t)(at >> 8);
+        for (int k = 0; k < 20 + 4 * i; k++) rom[at + k] = (uint8_t)(1 + (k * (7 + 2 * i) + 31 * i) % 250);
+    }
+    static GbSys g;
+    int n = gb_rip(&g, rom, sizeof rom, RATE, NULL, NULL), bank = 0, ids = 1;
+    for (int i = 0; i < n; i++) ids &= gb_rip_id(&g, i, &bank) == i + 1 && bank == -1;
+    CHECK(n == 4 && ids && gb_rip_music(&g) == 4, "rip: finds the 4 songs of a ROM (%d, %d music)", n, gb_rip_music(&g));
+    CHECK(!strcmp(g.gbs.title, "TEST GAME"), "rip: title %s", g.gbs.title);
+    static int16_t pcm[2 * RATE];
+    long long sum[2] = { 0, 0 };
+    int looped = 0;
+    uint8_t notes[2] = { 0, 0 };
+    for (int t = 0; n == 4 && t < 2; t++) {
+        gb_sys_start_track(&g, t * 3);
+        gb_sys_run(&g, pcm, RATE / 20);                     /* in the first note */
+        notes[t] = g.wram[0];
+        for (int s = 0; s < 14; s++) {
+            gb_sys_run(&g, pcm, RATE);
+            for (int i = 0; i < 2 * RATE; i++) sum[t] += abs(pcm[i]);
+            if (s == 5) CHECK(!gb_sys_looped(&g), "rip: not looped after 7 s");
+        }
+        looped += gb_sys_looped(&g);
+    }
+    CHECK(sum[0] > 1000000 && sum[1] > 1000000, "rip: both songs sound");
+    CHECK(looped == 2, "rip: loops are noticed");
+    CHECK(notes[0] == 0x01 && notes[1] == 0xC1, "rip: each track plays its own song (%02X, %02X)", notes[0], notes[1]);
+    gb_sys_free(&g);
+    for (size_t i = 0x150; i < sizeof rom; i++) rom[i] = 0xC9;
+    CHECK(gb_rip(&g, rom, sizeof rom, RATE, NULL, NULL) == 0, "rip: a ROM without music has none");
+    CHECK(gb_rip(&g, rom, 100, RATE, NULL, NULL) == -1, "rip: too short to be a ROM");
+    gb_sys_free(&g);
+}
+
+/* memory banking of real cartridges, and the buttons */
+static void test_cartridges(void) {
+    static uint8_t rom[128 * 0x4000];
+    static GbSys g;
+    static const struct { uint8_t type; int size, at, v, at2, v2, bank; } T[] = {
+        { 0x01, 128, 0x2000, 0x05, 0x4000, 2, 0x45 }, { 0x01, 128, 0x2000, 0x00, 0x4000, 1, 0x21 },
+        { 0x06, 16, 0x2100, 0x0B, 0x2000, 3, 0x0B }, { 0x13, 64, 0x2000, 0x2C, 0x4000, 1, 0x2C },
+        { 0x1B, 128, 0x2000, 0x41, 0x3000, 0, 0x41 }, { 0x1B, 128, 0x2000, 0x00, 0x3000, 0, 0x00 } };
+    for (size_t i = 0; i < sizeof T / sizeof *T; i++) {
+        memset(rom, 0, sizeof rom);
+        for (int b = 0; b < T[i].size; b++) rom[b * 0x4000 + 0x200] = (uint8_t)b;
+        rom[0x147] = T[i].type;
+        CHECK(gb_sys_load_rom(&g, rom, (size_t)T[i].size * 0x4000, RATE) == 0, "cartridge loads");
+        g.cpu.write(&g, (uint16_t)T[i].at, (uint8_t)T[i].v);
+        g.cpu.write(&g, (uint16_t)T[i].at2, (uint8_t)T[i].v2);
+        CHECK(g.cpu.read(&g, 0x4200) == T[i].bank, "type %02X: bank %02X, want %02X", T[i].type, g.cpu.read(&g, 0x4200), T[i].bank);
+    }
+    g.keys = GB_KEY_START | GB_KEY_LEFT;
+    g.cpu.write(&g, 0xFF00, 0x10);
+    CHECK((g.cpu.read(&g, 0xFF00) & 15) == 7, "Start is pressed");
+    g.cpu.write(&g, 0xFF00, 0x20);
+    CHECK((g.cpu.read(&g, 0xFF00) & 15) == 13, "Left is pressed");
+    gb_sys_free(&g);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--example-hash")) return example_hash();
     int write_golden = argc > 1 && !strcmp(argv[1], "--write-golden");
@@ -930,7 +1019,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example(); test_cartridges(); test_rip();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";

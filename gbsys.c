@@ -8,6 +8,7 @@
 
 /* ---------------- APU sync ---------------- */
 static void apu_sync(GbSys *s) {
+    if (s->sound_write) return;
     uint64_t target = s->real_clock * (uint64_t)s->sample_rate / GB_CPU_HZ;
     while (s->frames_done < target) {
         int n = (int)(target - s->frames_done);
@@ -31,6 +32,15 @@ static void tima_inc(GbSys *s) {
     if (++s->tima == 0) { s->tima = s->tma; s->io[0x0F] |= 0x04; }
 }
 
+/* the LCD interrupt: LY = LYC, or a mode the game asked for, beginning */
+static void stat_check(GbSys *s) {
+    int en = s->io[0x41], ly = (int)(s->lcd_clock / LINE_CLOCKS), dot = (int)(s->lcd_clock % LINE_CLOCKS);
+    int line = ((en & 0x40) && ly == s->io[0x45]) ||
+               (ly >= 144 ? (en & 0x10) : dot < 80 ? (en & 0x20) : dot >= 252 ? (en & 0x08) : 0);
+    if (line && !s->stat_line) s->io[0x0F] |= 0x02;
+    s->stat_line = line;
+}
+
 static void tick(void *user, int clocks) {
     GbSys *s = user;
     int real = s->double_speed ? 2 : 4;          /* real time per M-cycle */
@@ -47,6 +57,7 @@ static void tick(void *user, int clocks) {
             uint32_t before = s->lcd_clock;
             s->lcd_clock = (s->lcd_clock + (uint32_t)real) % FRAME_CLOCKS;
             if (before < 144 * LINE_CLOCKS && s->lcd_clock >= 144 * LINE_CLOCKS) s->io[0x0F] |= 0x01;
+            if ((s->io[0x41] & 0x78) && !s->is_gbs) stat_check(s);
         }
     }
 }
@@ -60,9 +71,18 @@ static void stop(void *user) {
 /* ---------------- memory map ---------------- */
 static uint8_t io_read(GbSys *s, uint16_t a) {
     uint8_t r = (uint8_t)(a & 0x7F);
-    if (a >= 0xFF10 && a <= 0xFF3F) { apu_sync(s); return gb_apu_read(&s->apu, a); }
+    if (a >= 0xFF10 && a <= 0xFF3F) {
+        if (s->sound_write) return r == 0x26 ? 0xFF : s->io[r];
+        apu_sync(s);
+        return gb_apu_read(&s->apu, a);
+    }
     switch (r) {
-    case 0x00: return 0xFF;                                   /* joypad: nothing pressed */
+    case 0x00: {                                              /* joypad: 0 = pressed */
+        int low = 0x0F;
+        if (!(s->io[0] & 0x10)) low &= ~(s->keys & 15);
+        if (!(s->io[0] & 0x20)) low &= ~(s->keys >> 4);
+        return (uint8_t)(0xC0 | (s->io[0] & 0x30) | low);
+    }
     case 0x04: return (uint8_t)(s->div >> 8);
     case 0x05: return s->tima;
     case 0x06: return s->tma;
@@ -83,7 +103,12 @@ static uint8_t io_read(GbSys *s, uint16_t a) {
 
 static void io_write(GbSys *s, uint16_t a, uint8_t v) {
     uint8_t r = (uint8_t)(a & 0x7F);
-    if (a >= 0xFF10 && a <= 0xFF3F) { apu_sync(s); gb_apu_write(&s->apu, a, v); return; }
+    if (a >= 0xFF10 && a <= 0xFF3F) {
+        if (s->sound_write) { s->io[r] = v; s->sound_write(s->sound_user, a, v); return; }
+        apu_sync(s);
+        gb_apu_write(&s->apu, a, v);
+        return;
+    }
     switch (r) {
     case 0x02:                                                /* serial: transfer at once */
         if ((v & 0x81) == 0x81) {
@@ -123,7 +148,7 @@ static void note_read(GbSys *s, uint16_t a) {
 
 int gb_sys_looped(const GbSys *s) {
     uint64_t least = 10ull * GB_CPU_HZ;
-    return s->is_gbs && s->seen && s->real_clock - s->new_at > (s->new_at > least ? s->new_at : least);
+    return (s->is_gbs || s->ripped) && s->seen && s->real_clock - s->new_at > (s->new_at > least ? s->new_at : least);
 }
 
 static uint8_t bus_read(void *user, uint16_t a) {
@@ -135,7 +160,7 @@ static uint8_t bus_read(void *user, uint16_t a) {
         return off < s->rom_size ? s->rom[off] : 0xFF;
     }
     if (a < 0xA000) return s->vram[a - 0x8000];
-    if (a < 0xC000) return s->eram[a - 0xA000];
+    if (a < 0xC000) return s->eram[s->ram_bank * 0x2000 + (a - 0xA000)];
     if (a < 0xE000) return s->wram[a - 0xC000];
     if (a < 0xFE00) return s->wram[a - 0xE000];                /* echo */
     if (a < 0xFEA0) return s->oam[a - 0xFE00];
@@ -145,22 +170,46 @@ static uint8_t bus_read(void *user, uint16_t a) {
     return s->ie;
 }
 
+/* the cartridge's bank registers (RAM is always enabled) */
+static void bank_write(GbSys *s, uint16_t a, uint8_t v) {
+    int bank;
+    switch (s->mbc) {
+    case 1:
+        if (a >= 0x2000 && a < 0x4000) s->bank_lo = (v & 0x1F) ? v & 0x1F : 1;
+        else if (a >= 0x4000 && a < 0x6000) s->bank_hi = v & 3;
+        else return;
+        bank = s->banks > 32 ? s->bank_hi << 5 | s->bank_lo : s->bank_lo;
+        s->ram_bank = s->banks > 32 ? 0 : s->bank_hi;          /* close enough to modes 0 and 1 */
+        break;
+    case 2:
+        if (a >= 0x4000 || !(a & 0x100)) return;
+        bank = (v & 15) ? v & 15 : 1;
+        break;
+    case 3:
+        if (a >= 0x4000 && a < 0x6000 && v < 4) s->ram_bank = v;
+        if (a < 0x2000 || a >= 0x4000) return;
+        bank = (v & 0x7F) ? v & 0x7F : 1;
+        break;
+    case 5:                                                   /* 9 bits, bank 0 allowed */
+        if (a >= 0x2000 && a < 0x3000) s->bank_lo = v;
+        else if (a >= 0x3000 && a < 0x4000) s->bank_hi = v & 1;
+        else { if (a >= 0x4000 && a < 0x6000) s->ram_bank = v & 3; return; }
+        s->rom_bank = s->banks ? (s->bank_hi << 8 | s->bank_lo) % s->banks : 0;
+        return;
+    default:
+        if (a < 0x2000 || a >= 0x4000) return;
+        bank = s->is_gbs ? v : v & 0x1F;
+        if (!bank) bank = 1;
+    }
+    s->rom_bank = s->banks ? bank % s->banks : 1;
+    if (s->rom_bank == 0 && s->banks > 1) s->rom_bank = 1;
+}
+
 static void bus_write(void *user, uint16_t a, uint8_t v) {
     GbSys *s = user;
-    if (a < 0x8000) {                                         /* MBC1 / GBS bank select */
-        int mbc5 = !s->is_gbs && s->rom_size > 0x147 && s->rom[0x147] >= 0x19 && s->rom[0x147] <= 0x1E;
-        if (mbc5 && a >= 0x2000 && a < 0x3000) {     /* MBC5: 8-bit bank, bank 0 allowed */
-            s->rom_bank = s->banks ? v % s->banks : 0;
-        } else if (a >= 0x2000 && a < 0x4000 && !mbc5) {
-            int bank = s->is_gbs ? v : (v & 0x1F);
-            if (bank == 0) bank = 1;
-            s->rom_bank = s->banks ? bank % s->banks : 1;
-            if (s->rom_bank == 0 && s->banks > 1) s->rom_bank = 1;
-        }
-        return;
-    }
+    if (a < 0x8000) { bank_write(s, a, v); return; }
     if (a < 0xA000) { s->vram[a - 0x8000] = v; return; }
-    if (a < 0xC000) { s->eram[a - 0xA000] = v; return; }
+    if (a < 0xC000) { s->eram[s->ram_bank * 0x2000 + (a - 0xA000)] = v; return; }
     if (a < 0xE000) { s->wram[a - 0xC000] = v; return; }
     if (a < 0xFE00) { s->wram[a - 0xE000] = v; return; }
     if (a < 0xFEA0) { s->oam[a - 0xFE00] = v; return; }
@@ -183,7 +232,10 @@ static void reset(GbSys *s, int sample_rate) {
     s->rom = rom; s->rom_size = size; s->pcm = pcm; s->pcm_cap = cap;
     s->is_gbs = is_gbs; s->gbs = info; s->cgb_pref = cgb_pref;
     s->banks = (int)((size + 0x3FFF) / 0x4000);
-    s->rom_bank = 1;
+    s->rom_bank = s->bank_lo = 1;
+    int type = !is_gbs && size > 0x147 ? rom[0x147] : 0;
+    s->mbc = type >= 0x19 && type <= 0x1E ? 5 : type >= 0x0F && type <= 0x13 ? 3 :
+             type == 5 || type == 6 ? 2 : type >= 1 && type <= 3 ? 1 : 0;
     s->sample_rate = sample_rate;
     gb_cpu_init(&s->cpu, s, bus_read, bus_write, tick);
     s->cpu.stop = stop;
@@ -200,7 +252,8 @@ int gb_sys_load_rom(GbSys *s, const uint8_t *data, size_t size, int sample_rate)
     uint8_t *rom = malloc(size);
     if (!rom) return -1;
     memcpy(rom, data, size);
-    free(s->rom); free(s->seen);
+    free(s->rom); free(s->seen); free(s->ripped);
+    s->ripped = NULL; s->rip_start = NULL; s->rip_step = NULL;
     s->seen = NULL;
     s->rom = rom; s->rom_size = size; s->is_gbs = 0;
     reset(s, sample_rate);
@@ -244,7 +297,8 @@ int gb_sys_load_gbs(GbSys *s, const uint8_t *data, size_t size, int sample_rate)
     p[9] = 0x76;                                                      /* loop: HALT   */
     p[10] = 0x18; p[11] = 0xFD;                                       /* JR loop      */
 
-    free(s->rom); free(s->seen);
+    free(s->rom); free(s->seen); free(s->ripped);
+    s->ripped = NULL; s->rip_start = NULL; s->rip_step = NULL;
     s->seen = calloc(1, total / 8);                           /* optional: NULL = never "looped" */
     s->rom = rom; s->rom_size = total;
     s->is_gbs = 1; s->gbs = g;
@@ -254,6 +308,7 @@ int gb_sys_load_gbs(GbSys *s, const uint8_t *data, size_t size, int sample_rate)
 }
 
 void gb_sys_start_track(GbSys *s, int track) {
+    if (s->rip_start) { s->rip_start(s, track); return; }
     if (!s->is_gbs) return;
     int rate = s->sample_rate ? s->sample_rate : 44100;
     reset(s, rate);
@@ -280,7 +335,8 @@ void gb_sys_set_cgb(GbSys *s, int on) {
 
 void gb_sys_run(GbSys *s, int16_t *out, int frames) {
     while (s->pcm_len < frames) {
-        gb_cpu_step(&s->cpu);
+        if (s->rip_step) s->rip_step(s);
+        else gb_cpu_step(&s->cpu);
         apu_sync(s);
     }
     if (out) memcpy(out, s->pcm, (size_t)frames * 4);
@@ -289,7 +345,8 @@ void gb_sys_run(GbSys *s, int16_t *out, int frames) {
 }
 
 void gb_sys_free(GbSys *s) {
-    free(s->rom); free(s->pcm); free(s->seen);
+    free(s->rom); free(s->pcm); free(s->seen); free(s->ripped);
+    s->ripped = NULL; s->rip_start = NULL; s->rip_step = NULL;
     s->rom = NULL; s->rom_size = 0; s->seen = NULL;
     s->pcm = NULL; s->pcm_len = s->pcm_cap = 0;   /* the GbSys can be loaded again */
 }
