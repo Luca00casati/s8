@@ -25,7 +25,9 @@ static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", 
 static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "m3u.h", "inflate.h", "vgm.h", "speech.h" };
 /* Every object is rebuilt when any of these change (simple and safe). */
 static const char *ALL_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
-                                 "demo.h", "s8audio.h" };
+                                 "demo.h", "s8audio.h", "editor.h", "term.h" };
+/* the editor's other files, linked with editor.c */
+static const char *EDITOR_SRC[] = { "edit.c", "draw.c", "term.c" };
 #define LIB "libs8.a"
 /* miniaudio needs these; the library itself does not */
 #define AUDIO_LIBS "-lpthread", "-lm", "-ldl"
@@ -90,16 +92,18 @@ static bool build_lib(Cmd *cmd) {
 }
 
 /* link a program: main source + extra objects + libs8.a [+ audio libs] */
-enum { P_PLAIN = 0, P_AUDIO = 1, P_CXX = 2, P_GBS = 4 };
+enum { P_PLAIN = 0, P_AUDIO = 1, P_CXX = 2, P_GBS = 4, P_EDITOR = 8 };
 static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     bool audio = kind & (P_AUDIO | P_GBS), tracker_audio = kind & P_AUDIO;
     bool cplusplus = kind & P_CXX, demo = !cplusplus && !(kind & P_GBS);
-    const char *extra[4];
+    const char *extra[8];
     size_t n_extra = 0;
     extra[n_extra++] = LIB;
     if (demo) extra[n_extra++] = "demo.o";
     if (tracker_audio) extra[n_extra++] = "s8audio.o";
     if (audio) extra[n_extra++] = "miniaudio_impl.o";
+    if (kind & P_EDITOR)
+        for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) extra[n_extra++] = EDITOR_SRC[i];
     int r = stale(out, src, extra, n_extra);
     if (r < 0) return false;
     if (r == 0) return true;
@@ -107,6 +111,8 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     else cmd_append(cmd, cc(), CFLAGS);
     if (kind & P_GBS) cmd_append(cmd, "-std=c11");          /* C11 atomics */
     cmd_append(cmd, "-o", out, src);
+    if (kind & P_EDITOR)
+        for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) cmd_append(cmd, EDITOR_SRC[i]);
     if (tracker_audio) cmd_append(cmd, "s8audio.o");
     if (audio) cmd_append(cmd, "miniaudio_impl.o");
     if (demo) cmd_append(cmd, "demo.o");
@@ -119,7 +125,7 @@ static bool build_all(Cmd *cmd) {
     return build_lib(cmd)
         && link_prog(cmd, "song", "song.c", P_PLAIN)              /* no -lm: libm-free */
         && link_prog(cmd, "play", "play.c", P_AUDIO)
-        && link_prog(cmd, "editor", "editor.c", P_AUDIO)
+        && link_prog(cmd, "editor", "editor.c", P_AUDIO | P_EDITOR)
         && link_prog(cmd, "gbs", "gbs.c", P_GBS);
 }
 
