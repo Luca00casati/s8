@@ -405,8 +405,9 @@ static void export_wav(const char *path) {
             message(1, "cannot write %s", path);
             return;
         }
-        message(gbt_song_uses_kits(&song), gbt_song_uses_kits(&song)
-                ? "exported %s (drum kits can't be exported faithfully)" : "exported %s", path);
+        int lost = vgm && gbt_song_uses_kits(&song);
+        message(lost, lost
+                ? "exported %s (drum kits sound wrong in .vgm: try .gbs or .gb)" : "exported %s", path);
         return;
     }
     double sec = export_one(path, 0xF);

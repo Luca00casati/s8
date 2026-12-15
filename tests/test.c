@@ -627,7 +627,61 @@ static void test_export(void) {
     CHECK(f > 439.5 && f < 440.5 && (gsys.io[0x40] & 0x80), "rom boots, LCD on, plays A-4 (%.2f Hz)", f);
     CHECK(gsys.vram[0x1800 + 2 * 32 + 4] == 5 + 4 && lit, "rom screen: title in the font, a meter moves");
     gb_sys_free(&gsys); free(d);
-    remove(vp); remove(gp); remove(rp);
+    remove(vp); remove(gp);
+
+    /* drum kits: the ROM refills wave RAM in step with the channel. Same
+       drums as the tracker, also after the loop; and the last row is there. */
+    gbt_song_init(&song);
+    song.tempo = 120;
+    gbt_kit_builtin(&song, 0);
+    song.instr[0].kit = 0; song.instr[0].volume = 1;
+    gbt_phrase(&song, 0, "C-3 00 ---");
+    song.phrases[0].row[8].note = GBT_KIT_NOTE(5); song.phrases[0].row[8].instr = 0;
+    song.phrases[0].row[15].note = GBT_KIT_NOTE(0); song.phrases[0].row[15].instr = 0;
+    gbt_chain(&song, 0, "00 00");
+    gbt_song_rows(&song, 0, "-- -- 00 --");
+    gbt_init(&player, &song, RATE);
+    gbt_play(&player, 0);
+    static int16_t want[2 * 5 * RATE], got[2 * 5 * RATE];
+    gbt_render(&player, want, 5 * RATE);
+    for (int kind = 0; kind < 2; kind++) {
+        CHECK((kind ? gbt_export_gbs : gbt_export_rom)(&song, rp, "kit test") == 0, "export a kit song");
+        d = slurp(rp, &n);
+        CHECK(d && n < 65536, "repeated hits share their samples (%d bytes)", (int)n);
+        memset(&gsys, 0, sizeof gsys);
+        CHECK(d && (kind ? gb_sys_load_gbs : gb_sys_load_rom)(&gsys, d, n, RATE) == 0, "it loads");
+        gb_sys_run(&gsys, got, 5 * RATE);
+        static const int ROW[4] = { 0, 8, 15, 16 + 8 };      /* kick, tom, last row, second pass */
+        for (int k = 0; k < 4; k++) {
+            int at = ROW[k] * RATE / 8 + 400, len = RATE / 16;
+            double best = 0;
+            for (int lag = 0; lag < 3000; lag++) {       /* the screen setup takes a moment */
+                double ab = 0, aa = 1, bb = 1;
+                for (int i = 0; i < len; i += 3) {
+                    double x = want[2 * (at + i)], y = got[2 * (at + i + lag)];
+                    ab += x * y; aa += x * x; bb += y * y;
+                }
+                if (ab > 0 && ab * ab / (aa * bb) > best) best = ab * ab / (aa * bb);
+            }
+            CHECK(best > 0.8, "%s: drum on row %d like the tracker's (%.2f)", kind ? "gbs" : "rom", ROW[k], best);
+        }
+        gb_sys_free(&gsys); free(d);
+    }
+    remove(rp);
+
+    /* a track that goes round and round is noticed, and not too early */
+    gbt_export_gbs(&song, gp, "loop");
+    d = slurp(gp, &n);
+    memset(&gsys, 0, sizeof gsys);
+    CHECK(d && gb_sys_load_gbs(&gsys, d, n, 8000) == 0, "looping gbs loads");
+    gb_sys_run(&gsys, NULL, 8 * 8000);
+    int early = gb_sys_looped(&gsys);
+    gb_sys_run(&gsys, NULL, 6 * 8000);
+    CHECK(!early && gb_sys_looped(&gsys), "a looping gbs track is noticed");
+    gb_sys_start_track(&gsys, 0);
+    CHECK(!gb_sys_looped(&gsys), "and starts afresh with the track");
+    gb_sys_free(&gsys); free(d);
+    remove(gp);
     demo_song(&song);
     CHECK(gbt_song_uses_kits(&song), "the demo's kit section is detected");
 }

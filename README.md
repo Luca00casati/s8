@@ -221,9 +221,9 @@ another machine: browsers only allow AudioWorklet over https or on localhost.
 the start.
 
 - **VGM** is the sound register log at 44.1 kHz timing.
-- **GBS** is a real Game Boy program: a 123-byte sound driver (hand-assembled
+- **GBS** is a real Game Boy program: a small sound driver (hand-assembled
   SM83 machine code, `gbtexport.c`) replays the register writes from ROM on a
-  512 Hz timer interrupt, switching banks for long songs. It plays in GBS
+  timer interrupt (512 Hz), switching banks for long songs. It plays in GBS
   players, e.g. libgme, and could run on hardware via a GBS-to-ROM tool.
   On a DMG the CPU can't write wave RAM while channel 3 plays, so wave
   changes are wrapped as real drivers do it (DAC off, write, DAC on,
@@ -232,11 +232,14 @@ the start.
   and a valid header (boot logo and checksums, which the boot ROM checks).
   The screen shows the song's title and a meter per channel that jumps on
   each note: a 7-byte hook in the driver mirrors the register writes into
-  RAM, and the main loop redraws the meters in vblank. It boots and plays on the emulated machine; on hardware it
+  RAM, and the main loop redraws two meters per frame in vblank. It boots and plays on the emulated machine; on hardware it
   needs a flash cartridge. Not yet tried on a real Game Boy.
-- **Drum kits** stream samples ~358 times a second in step with the wave
-  channel; that can't be reproduced by these formats, so songs with kits
-  export with a warning and the kits sound wrong.
+- **Drum kits** play in `.gbs` and `.gb`: while a hit sounds, the timer
+  interrupt comes exactly each time the wave channel has played its 32
+  samples (~358 times a second) and refills them, with the DAC off for 76 us
+  as a DMG requires, so drums are slightly grittier than in the tracker. Each
+  32-sample block is stored once, however often the drum plays. In `.vgm` kits
+  sound wrong, and the export says so.
 
 Checked against the tracker's own output and libgme: the exported GBS plays
 the same in libgme as in `./gbs` (timing identical, level within 3%).

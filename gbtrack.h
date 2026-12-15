@@ -233,7 +233,7 @@ typedef struct {
     int kill, retrig_every, retrig_count, retrig_vol;
     int table, table_row, table_tr, table_step, table_go;
     GbtStep delayed; int delay;
-    int kit, kit_on, kit_pos, kit_start, kit_end, kit_loop, kit_last, kit_ramp, kit_done;
+    int kit, kit_on, kit_fills, kit_pos, kit_start, kit_end, kit_loop, kit_last, kit_ramp, kit_done;
     int kit2, kit2_on, kit2_pos, kit2_start, kit2_end, kit2_offset, kit_grit;
     char last_cmd; int last_param;      /* for Z */
     int queued;                         /* live mode: GBT_LIVE_* or row */
@@ -249,6 +249,9 @@ typedef struct {
     GbtVoice v[GBT_CHANNELS];
     int playing, tempo, nr51, live;
     int clock_sync, clock_pending;      /* external (MIDI) clock */
+    int stop_after;                     /* set after gbt_play: stop by itself after this many passes */
+    int stop_armed, stop_ticks;
+    uint64_t stopped_at;                /* when it did (apu.clock), else 0 */
     uint32_t rng;
     int tick_samples_left;
     uint32_t tick_acc;
@@ -308,7 +311,8 @@ int  gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate);
 /* The song played once through, looping back to the start, as a .vgm
  * register log or as a .gbs (a small Game Boy sound driver plus the
  * writes, at 512 Hz: plays in GBS players and on hardware). Returns 0/-1.
- * Drum kits can't be exported faithfully (see gbt_song_uses_kits). */
+ * Drum kits play in .gbs and .gb, but not faithfully in .vgm (see
+ * gbt_song_uses_kits). */
 int  gbt_export_vgm(const GbtSong *s, const char *path, const char *title);
 int  gbt_export_gbs(const GbtSong *s, const char *path, const char *title);
 /* The same driver and data as a Game Boy cartridge ROM (MBC5, blank

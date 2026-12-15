@@ -105,8 +105,8 @@ int main(int argc, char **argv) {
             char *dot = strrchr(title, '.');
             if (dot && dot != title) *dot = 0;
         }
-        if (gbt_song_uses_kits(&song))
-            fprintf(stderr, "warning: drum kits can't be exported faithfully (they stream samples)\n");
+        if (vgm && gbt_song_uses_kits(&song))
+            fprintf(stderr, "warning: drum kits sound wrong in .vgm (--gbs and --rom play them)\n");
         if (vgm) { if (gbt_export_vgm(&song, vgm, title)) { perror(vgm); return 1; } printf("wrote %s\n", vgm); }
         if (gbs) { if (gbt_export_gbs(&song, gbs, title)) { perror(gbs); return 1; } printf("wrote %s\n", gbs); }
         if (rom) { if (gbt_export_rom(&song, rom, title)) { perror(rom); return 1; } printf("wrote %s\n", rom); }

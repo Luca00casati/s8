@@ -538,6 +538,7 @@ static void kit_stream(void *user, GbApu *apu) {
     GbtPlayer *p = user;
     GbtVoice *v = &p->v[GBT_WAV];
     if (!v->kit_on) return;
+    v->kit_fills++;                              /* 1 = the start of a hit */
     const GbtKit *k1 = &p->song->kits[v->kit];
     const GbtKit *k2 = v->kit2_on ? &p->song->kits[v->kit2] : NULL;
     for (int i = 0; i < 32; i++) {
@@ -586,7 +587,7 @@ static int kit_start(GbtPlayer *p, GbtVoice *v) {
         }
     }
     if (!ok1 && !v->kit2_on) { v->kit_on = 0; return 0; }
-    v->kit_last = 8; v->kit_ramp = 0; v->kit_done = 0; v->kit_on = 1;
+    v->kit_last = 8; v->kit_ramp = 0; v->kit_done = 0; v->kit_on = 1; v->kit_fills = 0;
     kit_stream(p, &p->apu);
     return 1;
 }
@@ -1009,8 +1010,9 @@ int gbt_render_song(const GbtSong *s, int rate, int model, int loops,
        settle before the song starts, so stems start clean and sum to the mix */
     for (int i = 0; buf && i < rate / chunk / 4 + 1; i++) gbt_render(p, buf, chunk);
     gbt_play(p, 0);
+    p->stop_after = loops;
     while (buf) {
-        if (tail < 0 && (gbt_loops(p) >= loops || n >= max)) { gbt_stop(p); tail = rate; }
+        if (tail < 0 && (p->stopped_at || n >= max)) { gbt_stop(p); tail = rate; }
         if (tail == 0) break;
         int len = tail > 0 && tail < chunk ? tail : chunk;
         if (n + len > cap) {
@@ -1053,8 +1055,22 @@ int gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate) {
 }
 
 static void tick_all(GbtPlayer *p) {
+    if (p->stop_armed && p->stop_ticks-- <= 0) {     /* the last row of the last pass is over */
+        p->stop_armed = p->stop_after = 0;
+        p->stopped_at = p->apu.clock;
+        gbt_stop(p);
+    }
+    int before[GBT_CHANNELS];
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) before[ch] = p->v[ch].loops;
     live_starts(p);
     for (int ch = 0; ch < GBT_CHANNELS; ch++) tick_channel(p, ch);
+    /* a channel counts a loop when its last row starts: let that row play */
+    if (p->playing && p->stop_after && !p->stop_armed && gbt_loops(p) >= p->stop_after) {
+        p->stop_armed = 1; p->stop_ticks = 0;
+        for (int ch = 0; ch < GBT_CHANNELS; ch++)
+            if (p->v[ch].active && p->v[ch].loops != before[ch] && p->v[ch].ticks_left > p->stop_ticks)
+                p->stop_ticks = p->v[ch].ticks_left;
+    }
 }
 
 void gbt_clock_sync(GbtPlayer *p, int on) { p->clock_sync = on != 0; p->clock_pending = 0; }
