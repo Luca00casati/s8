@@ -29,7 +29,7 @@ static void press(SDL_Scancode key, SDL_Keycode sym, int down) {
 
 int main(int argc, char **argv) {
     static uint8_t rom[0x8000];
-    const char *path = "tests_tmp.gb", *save = "tests_tmp.sav";
+    const char *path = "tests_tmp.gb", *save = "tests_tmp.sav", *pads = "tests_tmp.pads";
     char *args[] = { (char *)"gb", (char *)"--frames", (char *)"30", (char *)"--scale", (char *)"1", (char *)path, NULL };
     (void)argc; (void)argv;
     memcpy(rom + 0x150, GAME, sizeof GAME);
@@ -38,7 +38,8 @@ int main(int argc, char **argv) {
     rom[0x147] = 0x03; rom[0x149] = 2;
     FILE *f = fopen(path, "wb");
     if (!f || fwrite(rom, 1, sizeof rom, f) != sizeof rom || fclose(f)) { perror(path); return 1; }
-    remove(save);
+    remove(save); remove(pads);
+    snprintf(pad_file, sizeof pad_file, "%s", pads);           /* not the user's */
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
     SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
 
@@ -97,10 +98,50 @@ int main(int argc, char **argv) {
         events();
         CHECK(!pad[0] && paused, "unplugged: the game pauses");
     }
+
+    /* a simple NES pad that SDL doesn't know: 2 axes, 10 buttons */
+    dev = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_UNKNOWN, 2, 10, 0);
+    if (dev >= 0) {
+        paused = 0;
+        CHECK(seen() == 0 && pad[0], "an unknown controller is used too");
+        SDL_Joystick *j = pad[0] ? SDL_GameControllerGetJoystick(pad[0]) : NULL;
+        static const int GUESS[4][2] = { { 1, GB_KEY_A }, { 0, GB_KEY_B }, { 8, GB_KEY_SELECT }, { 9, GB_KEY_START } };
+        for (int i = 0; i < 4 && j; i++) {
+            SDL_JoystickSetVirtualButton(j, GUESS[i][0], 1);
+            int got = seen();
+            CHECK(got == GUESS[i][1], "guess for button %d: %02X", GUESS[i][0], got);
+            SDL_JoystickSetVirtualButton(j, GUESS[i][0], 0); seen();
+        }
+        if (j) {
+            SDL_JoystickSetVirtualAxis(j, 0, -32768); CHECK(seen() == GB_KEY_LEFT, "its d-pad");
+            SDL_JoystickSetVirtualAxis(j, 0, 0); seen();
+            /* F2: A is button 5, B 4, no Select, Start 7, then the cross upside down */
+            press(SDL_SCANCODE_F2, SDLK_F2, 1); events();
+            CHECK(setup.step == 0, "setup begins");
+            show();
+            static const int B[4] = { 5, 4, -1, 7 };
+            for (int i = 0; i < 4; i++) {
+                if (B[i] < 0) { press(SDL_SCANCODE_SPACE, SDLK_SPACE, 1); events(); continue; }
+                SDL_JoystickSetVirtualButton(j, B[i], 1); events(); events();
+                SDL_JoystickSetVirtualButton(j, B[i], 0); events();
+            }
+            static const int AX[4][2] = { { 1, 32767 }, { 1, -32768 }, { 0, -32768 }, { 0, 32767 } };
+            for (int i = 0; i < 4; i++) { SDL_JoystickSetVirtualAxis(j, AX[i][0], (Sint16)AX[i][1]); events(); SDL_JoystickSetVirtualAxis(j, AX[i][0], 0); events(); }
+            CHECK(setup.step == -1, "setup is over (step %d)", setup.step);
+            CHECK(seen() == 0, "nothing pressed after it");
+            SDL_JoystickSetVirtualButton(j, 5, 1); CHECK(seen() == GB_KEY_A, "A as set up");
+            SDL_JoystickSetVirtualButton(j, 5, 0); SDL_JoystickSetVirtualButton(j, 1, 1); CHECK(seen() == 0, "the guess is gone");
+            SDL_JoystickSetVirtualButton(j, 1, 0); SDL_JoystickSetVirtualAxis(j, 1, 32767); CHECK(seen() == GB_KEY_UP, "up as set up");
+        }
+        CHECK(SDL_GameControllerAddMappingsFromFile(pads) >= 0 && (f = fopen(pads, "r")), "the layout is kept");
+        if (f) fclose(f);
+        SDL_JoystickDetachVirtual(dev);
+        events();
+    }
 #endif
     gb_sys_free(&sys);
     SDL_Quit();
-    remove(path); remove(save);
+    remove(path); remove(save); remove(pads);
     printf("%d/%d checks of ./gb passed\n", checks - failures, checks);
     return failures != 0;
 }

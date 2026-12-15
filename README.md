@@ -359,9 +359,12 @@ searched too, but that hasn't found music yet (tried on one homebrew game). No R
 | Restart, quit | Ctrl+R, Esc | |
 
 Controllers can be plugged in at any time; if one is unplugged, the game
-pauses. SDL knows most of them; for others, put a
+pauses. For those that SDL doesn't know, such as most USB NES pads, `gb` guesses
+the buttons. If they're wrong, press F2 and then each button that blinks in the
+picture (Space skips one); it's remembered. A
 [`gamecontrollerdb.txt`](https://github.com/mdqinc/SDL_GameControllerDB) in the
-folder you start `gb` from. Games with a rumble motor use the controller's.
+folder you start `gb` from works too. WSL doesn't see USB controllers: use the
+Windows `gb.exe` there. Games with a rumble motor use the controller's.
 
 Saved games go to `game.sav` next to the ROM, two seconds after the game
 writes and on exit, in the layout that other emulators use, including the

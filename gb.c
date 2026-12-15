@@ -27,6 +27,7 @@ static uint32_t pixels[GB_SCREEN_W * GB_SCREEN_H];
 static uint32_t rgb[2][32768];         /* 15-bit colour to the display's: plain, like the real LCD */
 static char rom_path[4096];
 static int loaded, machine, palette, lcd_colors = 1, paused, muted, fast, quit;
+static int tapped;                     /* pressed since the last frame: not lost, however short */
 static uint32_t save_at;               /* when to write the .sav: 2 seconds after a change */
 
 static SDL_Window *window;
@@ -34,6 +35,8 @@ static SDL_Renderer *renderer;
 static SDL_Texture *texture;
 static SDL_AudioDeviceID audio;
 static SDL_GameController *pad[MAX_PADS];
+static char pad_file[4096];            /* the layouts set up with F2 */
+static struct { int step, axis_rest[16]; SDL_JoystickID id; char map[512]; } setup = { -1, { 0 }, 0, "" };
 
 /* ---------------- colours ---------------- */
 #define C(r, g, b) ((uint16_t)((r) >> 3 | (g) >> 3 << 5 | (b) >> 3 << 10))
@@ -66,9 +69,11 @@ static void set_palette(int n) {
     memcpy(sys.dmg_colors, PALETTES[palette].c, sizeof sys.dmg_colors);
 }
 
+static void draw_setup(void);
 static void show(void) {
     const uint32_t *map = rgb[sys.color && lcd_colors];
     for (int i = 0; i < GB_SCREEN_W * GB_SCREEN_H; i++) pixels[i] = map[screen[i] & 0x7FFF];
+    if (setup.step >= 0) draw_setup();
     SDL_UpdateTexture(texture, NULL, pixels, GB_SCREEN_W * 4);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
@@ -76,6 +81,7 @@ static void show(void) {
     SDL_RenderPresent(renderer);
 }
 
+static const char *setup_title(void);
 static void set_title(void) {
     char name[17] = "", text[128];
     if (loaded)
@@ -86,7 +92,7 @@ static void set_title(void) {
         }
     snprintf(text, sizeof text, "%s%s%s", loaded ? name[0] ? name : "Game Boy" : "s8 - drop a Game Boy ROM here",
              paused && loaded ? " (paused)" : "", muted ? " (muted)" : "");
-    SDL_SetWindowTitle(window, text);
+    SDL_SetWindowTitle(window, setup.step >= 0 ? setup_title() : text);
 }
 
 /* ---------------- files ---------------- */
@@ -189,8 +195,6 @@ static const struct { SDL_GameControllerButton b; int button; } PAD[] = {
     { SDL_CONTROLLER_BUTTON_START, GB_KEY_START }, { SDL_CONTROLLER_BUTTON_BACK, GB_KEY_SELECT } };
 #define COUNT(a) (int)(sizeof (a) / sizeof *(a))
 
-static int tapped;                     /* pressed since the last frame: not lost, however short */
-
 static int held_buttons(void) {
     const uint8_t *k = SDL_GetKeyboardState(NULL);
     int b = tapped;
@@ -210,10 +214,108 @@ static int held_buttons(void) {
     return b;
 }
 
+/* ---------------- controllers that SDL doesn't know ---------------- */
+/* "GUID,name," as a layout begins; without the checksum of the name in it */
+static void layout_start(char *out, size_t size, SDL_JoystickGUID guid, const char *name) {
+    char id[40], clean[64];
+    size_t n = 0;
+    guid.data[2] = guid.data[3] = 0;
+    SDL_JoystickGetGUIDString(guid, id, sizeof id);
+    for (; name && *name && n + 1 < sizeof clean; name++) if (*name != ',' && *name != '\n') clean[n++] = *name;
+    clean[n] = 0;
+    snprintf(out, size, "%s,%s,", id, n ? clean : "controller");
+}
+
+/* a guess that suits most simple USB pads: d-pad on the first axes or the hat,
+   Select and Start last */
+static int guess_layout(int device) {
+    char map[512];
+    SDL_Joystick *j = SDL_JoystickOpen(device);
+    if (!j) return -1;
+    int buttons = SDL_JoystickNumButtons(j), hat = SDL_JoystickNumHats(j) > 0, ok = buttons >= 2 && (hat || SDL_JoystickNumAxes(j) >= 2);
+    int start = buttons >= 10 ? 9 : buttons - 1;
+    layout_start(map, sizeof map, SDL_JoystickGetDeviceGUID(device), SDL_JoystickNameForIndex(device));
+    size_t n = strlen(map);
+    n += (size_t)snprintf(map + n, sizeof map - n, "%s", hat ? "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8," :
+                                                               "dpup:-a1,dpdown:+a1,dpleft:-a0,dpright:+a0,");
+    n += (size_t)snprintf(map + n, sizeof map - n, "a:b1,x:b0,");
+    if (buttons >= 6) n += (size_t)snprintf(map + n, sizeof map - n, "b:b2,y:b3,");
+    if (buttons >= 4) snprintf(map + n, sizeof map - n, "back:b%d,start:b%d,", start - 1, start);
+    SDL_JoystickClose(j);
+    return ok && SDL_GameControllerAddMapping(map) >= 0 ? 0 : -1;
+}
+
+static const struct { const char *name, *field; int x, y, w, h; } STEPS[] = {     /* and where it is in the picture */
+    { "A", "a", 128, 78, 12, 12 }, { "B", "b", 108, 78, 12, 12 }, { "SELECT", "back", 64, 82, 14, 5 }, { "START", "start", 84, 82, 14, 5 },
+    { "UP", "dpup", 32, 60, 10, 10 }, { "DOWN", "dpdown", 32, 80, 10, 10 }, { "LEFT", "dpleft", 22, 70, 10, 10 }, { "RIGHT", "dpright", 42, 70, 10, 10 } };
+
+static void box(int x, int y, int w, int h, uint32_t c) {
+    for (int i = y; i < y + h; i++) for (int k = x; k < x + w; k++) pixels[i * GB_SCREEN_W + k] = c;
+}
+static void draw_setup(void) {
+    box(0, 0, GB_SCREEN_W, GB_SCREEN_H, 0xFF202830);
+    box(10, 44, 140, 60, 0xFFB8B8B0);
+    box(14, 52, 132, 48, 0xFF303030);
+    box(32, 70, 10, 10, 0xFF101010);
+    for (int i = 0; i < COUNT(STEPS); i++)
+        box(STEPS[i].x, STEPS[i].y, STEPS[i].w, STEPS[i].h,
+            i == setup.step ? (SDL_GetTicks() / 250 % 2 ? 0xFFFFFFFF : 0xFFFF3030) : i < setup.step ? 0xFF40A040 : i < 2 ? 0xFF802020 : 0xFF101010);
+}
+static const char *setup_title(void) {
+    static char text[80];
+    snprintf(text, sizeof text, "Controller: press %s  (Space: skip, Esc: cancel)", STEPS[setup.step].name);
+    return text;
+}
+
+static void setup_begin(void) {
+    SDL_GameController *c = NULL;
+    for (int i = MAX_PADS; i-- > 0; ) if (pad[i]) c = pad[i];
+    if (!c) { problem("no controller found", "F2"); return; }
+    SDL_Joystick *j = SDL_GameControllerGetJoystick(c);
+    setup.step = 0;
+    setup.id = SDL_JoystickInstanceID(j);
+    for (int i = 0; i < COUNT(setup.axis_rest); i++) setup.axis_rest[i] = SDL_JoystickGetAxis(j, i);
+    layout_start(setup.map, sizeof setup.map, SDL_JoystickGetGUID(j), SDL_JoystickName(j));
+    set_title();
+}
+
+/* the button of this step is `what` ("b3", "-a1", "h0.4"), or NULL: there is none */
+static void setup_take(const char *what) {
+    size_t n = strlen(setup.map);
+    if (what) {
+        char with_colon[16];
+        snprintf(with_colon, sizeof with_colon, ":%s,", what);
+        if (strstr(setup.map, with_colon)) return;             /* that one is taken: still held down */
+        snprintf(setup.map + n, sizeof setup.map - n, "%s:%s,", STEPS[setup.step].field, what);
+    }
+    if (++setup.step == COUNT(STEPS)) {
+        setup.step = -1;
+        if (SDL_GameControllerAddMapping(setup.map) < 0) problem(SDL_GetError(), "controller");
+        FILE *f = pad_file[0] ? fopen(pad_file, "a") : NULL;   /* the last line for a controller counts */
+        int ok = f && fprintf(f, "%splatform:%s,\n", setup.map, SDL_GetPlatform()) > 0;
+        if (f && fclose(f)) ok = 0;
+        if (!ok) problem("can't save the controller's layout", pad_file);
+        tapped = 0;
+    }
+    set_title();
+}
+
+static void setup_event(const SDL_Event *e) {
+    char what[16];
+    if (e->type == SDL_JOYBUTTONDOWN && e->jbutton.which == setup.id) snprintf(what, sizeof what, "b%d", e->jbutton.button);
+    else if (e->type == SDL_JOYHATMOTION && e->jhat.which == setup.id && e->jhat.value && !(e->jhat.value & (e->jhat.value - 1)))
+        snprintf(what, sizeof what, "h%d.%d", e->jhat.hat, e->jhat.value);
+    else if (e->type == SDL_JOYAXISMOTION && e->jaxis.which == setup.id && e->jaxis.axis < COUNT(setup.axis_rest) &&
+             abs(e->jaxis.value) > 16000 && abs(e->jaxis.value - setup.axis_rest[e->jaxis.axis]) > 16000)
+        snprintf(what, sizeof what, "%ca%d", e->jaxis.value < 0 ? '-' : '+', e->jaxis.axis);
+    else return;
+    setup_take(what);
+}
+
 static void pad_added(int device) {
     if (!SDL_IsGameController(device)) {
-        printf("%s: no button layout known for this joystick; put one in gamecontrollerdb.txt\n", SDL_JoystickNameForIndex(device));
-        return;
+        if (guess_layout(device)) { printf("%s: can't be used as a controller\n", SDL_JoystickNameForIndex(device)); return; }
+        printf("%s: unknown controller, guessing its buttons; press F2 to set them up\n", SDL_JoystickNameForIndex(device));
     }
     SDL_GameController *c = SDL_GameControllerOpen(device);
     if (!c) return;
@@ -228,6 +330,7 @@ static void pad_removed(SDL_JoystickID id) {
         if (pad[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad[i])) == id) {
             SDL_GameControllerClose(pad[i]);
             pad[i] = NULL;
+            if (setup.step >= 0 && id == setup.id) { setup.step = -1; set_title(); }
             if (loaded && !paused) { paused = 1; set_title(); }      /* its battery ran out? */
         }
 }
@@ -242,6 +345,11 @@ static void rumble(int on) {
 static void key(const SDL_KeyboardEvent *e) {
     int ctrl = e->keysym.mod & (KMOD_CTRL | KMOD_GUI), alt = e->keysym.mod & KMOD_ALT;
     if (e->repeat) return;
+    if (setup.step >= 0) {
+        if (e->keysym.sym == SDLK_SPACE) setup_take(NULL);
+        else if (e->keysym.sym == SDLK_ESCAPE || e->keysym.sym == SDLK_F2) { setup.step = -1; set_title(); }
+        return;
+    }
     if (!ctrl && !alt)
         for (int i = 0; i < COUNT(KEYS); i++) if (e->keysym.scancode == KEYS[i].key) { tapped |= KEYS[i].button; return; }
     switch (e->keysym.sym) {
@@ -253,6 +361,7 @@ static void key(const SDL_KeyboardEvent *e) {
         else set_palette(palette + 1);
         break;
     case SDLK_r: if (ctrl && loaded) { gb_sys_restart(&sys); paused = 0; set_title(); } break;
+    case SDLK_F2: setup_begin(); break;
     case SDLK_F12: screenshot(); break;
     case SDLK_RETURN: if (!alt) break;                         /* fall through */
     case SDLK_F11:
@@ -263,7 +372,12 @@ static void key(const SDL_KeyboardEvent *e) {
 
 static void events(void) {
     SDL_Event e;
-    while (SDL_PollEvent(&e)) switch (e.type) {
+    while (SDL_PollEvent(&e)) {
+        if (setup.step >= 0) {
+            setup_event(&e);
+            if (e.type == SDL_CONTROLLERBUTTONDOWN) continue;
+        }
+        switch (e.type) {
         case SDL_QUIT: quit = 1; break;
         case SDL_KEYDOWN: key(&e.key); break;
         case SDL_CONTROLLERDEVICEADDED: pad_added(e.cdevice.which); break;
@@ -275,6 +389,7 @@ static void events(void) {
                 (paused && e.cbutton.button == SDL_CONTROLLER_BUTTON_START)) { paused = !paused; tapped = 0; set_title(); }
             break;
         case SDL_DROPFILE: open_game(e.drop.file); SDL_free(e.drop.file); break;
+        }
     }
 }
 
@@ -295,7 +410,7 @@ static void main_loop(int frames) {
     uint64_t next = SDL_GetPerformanceCounter();
     for (int done = 0; !quit && (frames < 0 || done < frames); ) {
         events();
-        if (!loaded || paused) { tapped = 0; rumble(0); show(); SDL_Delay(15); next = SDL_GetPerformanceCounter(); continue; }
+        if (!loaded || paused || setup.step >= 0) { tapped = 0; rumble(0); show(); SDL_Delay(15); next = SDL_GetPerformanceCounter(); continue; }
         int ran = 0;
         if (fast) {                                            /* as fast as it goes, showing 60 a second */
             uint64_t until = SDL_GetPerformanceCounter() + frame;
@@ -322,7 +437,7 @@ static int usage(void) {
         "  --palette NAME    colours of black and white games: gray, green, color\n"
         "keys: arrows, X = A, Z = B, Enter = Start, right Shift or Backspace = Select,\n"
         "  Tab (hold) fast, P pause, M mute, C colours, F11 full screen, F12 screenshot,\n"
-        "  Ctrl+R restart, Esc quit\n"
+        "  F2 controller setup, Ctrl+R restart, Esc quit\n"
         "controller: d-pad or left stick, A/Y = A, B/X = B, Start, Back = Select,\n"
         "  right shoulder (hold) fast, left shoulder pause\n";
     fputs(text, stderr);
@@ -354,6 +469,17 @@ int main(int argc, char **argv) {
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_GameControllerAddMappingsFromFile("gamecontrollerdb.txt");    /* optional: more controllers */
+    if (!pad_file[0]) {
+        char *dir = SDL_GetPrefPath("s8", "gb");
+        if (dir) snprintf(pad_file, sizeof pad_file, "%scontrollers.txt", dir);
+        SDL_free(dir);
+    }
+    if (pad_file[0]) SDL_GameControllerAddMappingsFromFile(pad_file);
+#ifdef __linux__
+    FILE *v = SDL_NumJoysticks() ? NULL : fopen("/proc/sys/kernel/osrelease", "r");
+    char release[100] = "";
+    if (v) { if (fgets(release, sizeof release, v) && strstr(release, "microsoft")) printf("WSL doesn't see USB controllers: use the Windows gb.exe for those\n"); fclose(v); }
+#endif
     window = SDL_CreateWindow("s8", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, GB_SCREEN_W * scale, GB_SCREEN_H * scale,
                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
     renderer = window ? SDL_CreateRenderer(window, -1, 0) : NULL;
