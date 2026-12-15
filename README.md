@@ -174,6 +174,8 @@ libm. Editing a synth overwrites its 16 waves.
 
 ## Browser player (`web/`)
 
+**<https://luca00casati.github.io/s8/>**, updated on every push to main.
+
 The player also runs in a web page: `.s8` songs, `.gbs` files (with track
 selection and auto-advance) and `.vgm`/`.vgz` logs, dropped onto the page or
 picked from disk. Files never leave the browser.

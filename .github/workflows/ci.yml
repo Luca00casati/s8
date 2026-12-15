@@ -43,6 +43,13 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           (cd tests/browser && npm ci)
           node tests/browser/page_test.js
+          mkdir site
+          cp web/index.html web/worklet.js web/s8.wasm web/first_song.s8 site/
+
+      - uses: actions/upload-pages-artifact@v5
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          path: site
 
       - name: blargg's test ROMs on the emulated CPU
         run: |
@@ -81,3 +88,31 @@ jobs:
         run: |
           ./nob fetch-roms
           ./nob romtest
+
+  # the browser player on GitHub Pages, once everything above passed.
+  # Needs, once: repository Settings > Pages > Source: GitHub Actions
+  pages:
+    needs: [build-and-test, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/pages" --silent; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not deployed: set Settings > Pages > Source to 'GitHub Actions' to publish the browser player"
+          fi
+      - id: deploy
+        if: steps.enabled.outputs.yes == 'true'
+        uses: actions/deploy-pages@v5
