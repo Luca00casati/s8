@@ -492,7 +492,7 @@ cc app.c $(pkg-config --cflags --libs s8)   # then #include <s8/gbtrack.h>
 ```
 
 The version is in `S8_VERSION` (header) and `gbt_version()` (library);
-it is 0.1.0, so the API may still change before 1.0. `gbt_render_song()`
+it is before 1.0, so the API may still change. `gbt_render_song()`
 renders a song offline (with a channel mask for stems) and
 `gbt_write_wav()` saves it.
 
