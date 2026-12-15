@@ -523,7 +523,7 @@ static void test_vgm(void) {
         static VgmPlayer zp;
         static int16_t zb[2 * 1024];
         memcpy(z, "Vgm ", 4);
-        z[4] = 0x104 - 4;                      /* end of file */
+        z[4] = (0x104 - 4) & 0xFF; z[5] = (0x104 - 4) >> 8;   /* end of file (32-bit) */
         z[8] = 0x71; z[9] = 0x01;              /* version 1.71 */
         z[0x1C] = 0x100 - 0x1C;                /* loop to the data */
         z[0x20] = 1;                           /* loop samples: not zero */
