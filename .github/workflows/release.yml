@@ -30,10 +30,21 @@ jobs:
           name="s8-${GITHUB_REF_NAME}-${{ matrix.platform }}"
           ./nob dist "$name"
           tar -C dist -czf "$name.tar.gz" "$name"
+      - name: Browser player
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y lld
+          ./nob web
+          test "$(./tests/run_tests --example-hash)" = "$(node tests/web_check.js)"
+          name="s8-${GITHUB_REF_NAME}-web"
+          mkdir -p "$name" && cp web/index.html web/s8.wasm web/first_song.s8 "$name/"
+          zip -r "$name.zip" "$name"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
-          path: s8-*.tar.gz
+          path: |
+            s8-*.tar.gz
+            s8-*-web.zip
 
   windows:
     runs-on: windows-latest

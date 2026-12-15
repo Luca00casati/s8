@@ -10,6 +10,7 @@
  *                   ./nob fetch-roms       download blargg's test ROMs (needs curl)
  *                   ./nob romtest          run the ROMs in tests/roms on the CPU
  *                   ./nob dist [NAME]      release folder dist/NAME: programs, docs
+ *                   ./nob web              browser player: web/s8.wasm (clang, wasm32)
  *                   ./nob fuzz [SCALE]     malformed input to every parser, under
  *                                          AddressSanitizer + UBSan
  * nob rebuilds itself when nob.c changes. CC and CXX are honoured.
@@ -304,6 +305,19 @@ static bool fuzz(Cmd *cmd, const char *scale) {
     return cmd_run(cmd);
 }
 
+/* the browser player: web/s8.wasm, built with plain clang for wasm32 (no
+   Emscripten, no WASI: web/libc.c is the C library), and the example song */
+static bool web(Cmd *cmd) {
+    const char *clang = getenv("CLANG");
+    cmd_append(cmd, clang && *clang ? clang : "clang", "--target=wasm32", "-std=c99", "-O2",
+               "-Wall", "-Wextra", "-ffp-contract=off", "-ffreestanding", "-nostdlib", "-nostdlibinc",
+               "-Iweb/libc", "-Wl,--no-entry", "-Wl,--strip-all", "-o", "web/s8.wasm",
+               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbcpu.c", "gbsys.c",
+               "vgm.c", "inflate.c", "gbtsynth.c");
+    if (!cmd_run(cmd)) return false;
+    return copy_file("examples/first_song.s8", "web/first_song.s8");
+}
+
 /* a release folder: dist/NAME with the programs, docs and examples */
 static bool dist(Cmd *cmd, const char *name) {
     if (!build_all(cmd)) return false;
@@ -336,7 +350,7 @@ static void clean(void) {
 }
 
 static int usage(const char *prog) {
-    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest | fuzz [N] | dist [NAME]]\n"
+    fprintf(stderr, "usage: %s [build | test | golden | install | uninstall | clean | fetch-roms | romtest | fuzz [N] | dist [NAME] | web]\n"
                     "       install/uninstall options: --prefix DIR (default /usr/local), --destdir DIR\n", prog);
     return 2;
 }
@@ -370,6 +384,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "romtest")) ok = rom_tests(&cmd);
     else if (!strcmp(what, "fuzz")) ok = fuzz(&cmd, argc_rest ? argc_rest : "1");
     else if (!strcmp(what, "dist")) ok = dist(&cmd, argc_rest ? argc_rest : "s8");
+    else if (!strcmp(what, "web")) ok = web(&cmd);
     else return usage(prog);
     return ok ? 0 : 1;
 }

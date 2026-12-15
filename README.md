@@ -168,6 +168,30 @@ Each wave is computed at 512 samples per period (state-variable filter run
 until it settles), then averaged to 32 samples and quantised to 4 bits; no
 libm. Editing a synth overwrites its 16 waves.
 
+## Browser player (`web/`)
+
+The player also runs in a web page: `.s8` songs, `.gbs` files (with track
+selection and auto-advance) and `.vgm`/`.vgz` logs, dropped onto the page or
+picked from disk. Files never leave the browser.
+
+```sh
+./nob web                                  # web/s8.wasm, plus the example song
+cd web && python3 -m http.server 8000      # then open http://localhost:8000
+```
+
+It is compiled with plain **clang** for `wasm32`: no Emscripten, no WASI.
+`web/libc.c` is the whole C library it needs (string functions, an arena
+allocator, `snprintf`); the module imports nothing. Needs clang and `lld`
+(`wasm-ld`), e.g. `apt install clang lld`. The page is one HTML file with
+no dependencies; audio goes through Web Audio with the same 90 Hz / 13 kHz
+"player" tone as `./gbs`.
+
+The browser build sounds exactly like the native one: CI renders the
+example song in both and compares (`tests/web_check.js`). Releases include
+it as `s8-VERSION-web.zip`, ready to put on any static web host. Opening
+`index.html` straight from disk does not work: browsers only load
+WebAssembly over http(s).
+
 ## Exporting songs (`.vgm`, `.gbs`, `.gb`)
 
 `./song --vgm` / `--gbs` / `--rom`, or `Ctrl-E` in the editor with a `.vgm`,

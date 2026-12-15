@@ -848,7 +848,29 @@ static uint32_t gbs_hash(void) {
     return h;
 }
 
+/* FNV-1a over 2 s of the example song, rendered in 4096-frame blocks:
+   tests/web_check.js computes the same in the browser build */
+static int example_hash(void) {
+    char err[128];
+    static GbtPlayer p;
+    static int16_t b[2 * 4096];
+    if (gbt_song_load(&song, "examples/first_song.s8", err, sizeof err)) { fprintf(stderr, "%s\n", err); return 1; }
+    gbt_init(&p, &song, 44100);
+    gbt_play(&p, 0);
+    uint32_t h = 2166136261u;
+    for (int done = 0; done < 2 * 44100; ) {
+        int n = 2 * 44100 - done < 4096 ? 2 * 44100 - done : 4096;
+        gbt_render(&p, b, n);
+        const uint8_t *q = (const uint8_t *)b;
+        for (int i = 0; i < n * 4; i++) { h ^= q[i]; h *= 16777619u; }
+        done += n;
+    }
+    printf("%08X\n", (unsigned)h);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--example-hash")) return example_hash();
     int write_golden = argc > 1 && !strcmp(argv[1], "--write-golden");
     if (!write_golden) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();

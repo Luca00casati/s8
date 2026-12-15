@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>s8 player</title>
+<style>
+  :root { --bg: #e0f8d0; --ink: #081820; --mid: #346856; --soft: #88c070; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #081820; --ink: #e0f8d0; --mid: #88c070; --soft: #346856; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: 0.05em; }
+  p.lead { margin: 0 0 24px; color: var(--mid); }
+  #drop { border: 2px dashed var(--mid); border-radius: 8px; padding: 22px; text-align: center; }
+  #drop.over { background: var(--soft); }
+  button, label.btn { font: inherit; color: var(--bg); background: var(--ink); border: 0; border-radius: 6px;
+                      padding: 8px 14px; cursor: pointer; display: inline-block; }
+  button:disabled { opacity: 0.35; cursor: default; }
+  button.ghost { background: transparent; color: var(--ink); border: 2px solid var(--ink); padding: 6px 12px; }
+  input[type=file] { display: none; }
+  #now { margin-top: 24px; display: none; }
+  #title { font-size: 20px; font-weight: bold; overflow-wrap: anywhere; }
+  #sub { color: var(--mid); min-height: 1.5em; overflow-wrap: anywhere; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  select { font: inherit; padding: 6px; background: var(--bg); color: var(--ink); border: 2px solid var(--ink); border-radius: 6px; }
+  #time { margin-left: auto; font-variant-numeric: tabular-nums; }
+  canvas { width: 100%; height: 120px; margin-top: 16px; border-radius: 8px; background: var(--soft); display: block; }
+  #err { color: #b00020; margin-top: 12px; min-height: 1.5em; }
+  footer { margin-top: 32px; color: var(--mid); font-size: 13px; }
+  a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>s8 player</h1>
+  <p class="lead">Game Boy music in the browser: the s8 sound chip emulator, compiled to WebAssembly.</p>
+
+  <div id="drop">
+    <p style="margin:0 0 12px">Drop a <b>.s8</b> song, a <b>.gbs</b> file or a <b>.vgm</b>/<b>.vgz</b> log here</p>
+    <label class="btn" for="file">Choose a file</label>
+    <input id="file" type="file" accept=".s8,.gbs,.vgm,.vgz">
+    <button class="ghost" id="example">Play the example song</button>
+  </div>
+  <div id="err" role="alert"></div>
+
+  <section id="now" aria-live="polite">
+    <div id="title"></div>
+    <div id="sub"></div>
+    <div class="row">
+      <button id="play" aria-label="Pause">Pause</button>
+      <button class="ghost" id="prev" aria-label="Previous track">&lsaquo;</button>
+      <select id="tracks" aria-label="Track"></select>
+      <button class="ghost" id="next" aria-label="Next track">&rsaquo;</button>
+      <span id="time">0:00</span>
+    </div>
+    <canvas id="scope" width="1200" height="240" aria-hidden="true"></canvas>
+  </section>
+
+  <footer>Files stay in your browser: nothing is uploaded.
+    Source and the full tracker: <a href="https://github.com/Luca00casati/s8">github.com/Luca00casati/s8</a>.</footer>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const LENGTH = 150, FADE = 8, QUIET = 3;           /* GBS: 2:30 per track, 8 s fade, 3 s of silence ends one */
+let wasm = null, ctx = null, node = null, gain = null, analyser = null;
+let tracks = 0, track = 0, kind = 0, playing = false, frames = 0;
+
+const loaded = fetch("s8.wasm").then(r => {
+  if (!r.ok) throw new Error("s8.wasm not found: build it with ./nob web");
+  return r.arrayBuffer();
+}).then(b => WebAssembly.instantiate(b)).then(r => { wasm = r.instance.exports; });
+
+function str(ptr) {                                 /* a C string from wasm memory */
+  const m = new Uint8Array(wasm.memory.buffer);
+  let e = ptr; while (m[e]) e++;
+  return new TextDecoder("latin1").decode(m.subarray(ptr, e));
+}
+
+function audio() {                                  /* created on the first click (browser rule) */
+  if (ctx) return ctx.resume();
+  ctx = new AudioContext();
+  node = ctx.createScriptProcessor(4096, 0, 2);
+  node.onaudioprocess = render;
+  const low = ctx.createBiquadFilter();           /* the "player" tone of ./gbs */
+  low.type = "highpass"; low.frequency.value = 90;
+  const high = ctx.createBiquadFilter();
+  high.type = "lowpass"; high.frequency.value = 13000;
+  gain = ctx.createGain();
+  analyser = ctx.createAnalyser(); analyser.fftSize = 2048;
+  node.connect(low); low.connect(high); high.connect(gain); gain.connect(analyser); analyser.connect(ctx.destination);
+  requestAnimationFrame(scope);
+  return ctx.resume();
+}
+
+function render(e) {
+  const L = e.outputBuffer.getChannelData(0), R = e.outputBuffer.getChannelData(1), n = L.length;
+  if (!playing || !wasm || !kind) { L.fill(0); R.fill(0); return; }
+  const ptr = wasm.s8_render(n);                     /* call first: memory may grow */
+  const pcm = new Int16Array(wasm.memory.buffer, ptr, 2 * n);
+  let vol = 1;
+  const t = frames / ctx.sampleRate;
+  if (kind === 2 && t > LENGTH) vol = Math.max(0, 1 - (t - LENGTH) / FADE);
+  for (let i = 0; i < n; i++) { L[i] = pcm[2 * i] / 32768 * vol; R[i] = pcm[2 * i + 1] / 32768 * vol; }
+  frames += n;
+  if (kind === 2 && (t > LENGTH + FADE || (t > 1 && wasm.s8_quiet_ms() > QUIET * 1000)))
+    setTimeout(() => go(track + 1 < tracks ? track + 1 : 0));
+  if (kind === 3 && wasm.s8_ended()) setTimeout(() => setPlaying(false));
+}
+
+function open(bytes, name) {
+  $("err").textContent = "";
+  const p = wasm.s8_input(bytes.length);
+  new Uint8Array(wasm.memory.buffer, p, bytes.length).set(bytes);
+  const n = wasm.s8_open(bytes.length, ctx.sampleRate);
+  if (n < 0) { $("err").textContent = name + ": " + str(wasm.s8_error()); kind = 0; return; }
+  kind = wasm.s8_kind(); tracks = n; frames = 0;
+  const info = [0, 1, 2].map(i => str(wasm.s8_info(i))).filter(s => s.trim());
+  $("title").textContent = info[0] || name;
+  $("sub").textContent = info.slice(1).join(" · ");
+  const sel = $("tracks");
+  sel.innerHTML = "";
+  for (let i = 0; i < n; i++) sel.add(new Option(n > 1 ? "Track " + (i + 1) + " of " + n : "Track 1", i));
+  track = wasm.s8_current();                        /* a .gbs names its first track */
+  sel.value = track;
+  for (const id of ["prev", "next", "tracks"]) $(id).disabled = n < 2;
+  $("now").style.display = "block";
+  setPlaying(true);
+}
+
+function go(t) {
+  if (!kind || t < 0 || t >= tracks) return;
+  track = t; frames = 0;
+  wasm.s8_track(t);
+  $("tracks").value = t;
+  setPlaying(true);
+}
+
+function setPlaying(on) {
+  playing = on;
+  $("play").textContent = on ? "Pause" : "Play";
+  $("play").setAttribute("aria-label", on ? "Pause" : "Play");
+}
+
+async function load(getBytes, name) {
+  try {
+    await audio();
+    await loaded;
+    open(new Uint8Array(await getBytes()), name);
+  } catch (err) { $("err").textContent = String(err.message || err); }
+}
+
+$("file").onchange = e => { const f = e.target.files[0]; if (f) load(() => f.arrayBuffer(), f.name); };
+$("example").onclick = () => load(() => fetch("first_song.s8").then(r => r.arrayBuffer()), "first_song.s8");
+$("play").onclick = () => { if (kind) { audio(); setPlaying(!playing); } };
+$("prev").onclick = () => go(track - 1);
+$("next").onclick = () => go(track + 1);
+$("tracks").onchange = e => go(Number(e.target.value));
+const drop = $("drop");
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => {
+  e.preventDefault(); drop.classList.remove("over");
+  const f = e.dataTransfer.files[0];
+  if (f) load(() => f.arrayBuffer(), f.name);
+};
+
+function scope() {                                  /* waveform, and the time */
+  const c = $("scope"), g = c.getContext("2d"), css = getComputedStyle(document.documentElement);
+  const data = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(data);
+  g.clearRect(0, 0, c.width, c.height);
+  g.strokeStyle = css.getPropertyValue("--ink"); g.lineWidth = 3;
+  g.beginPath();
+  for (let i = 0; i < data.length; i++) {
+    const x = i / (data.length - 1) * c.width, y = c.height / 2 - data[i] * c.height * 0.9;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.stroke();
+  const s = Math.floor(frames / (ctx ? ctx.sampleRate : 44100));
+  $("time").textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  requestAnimationFrame(scope);
+}
+</script>
+</body>
+</html>

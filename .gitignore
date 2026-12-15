@@ -19,3 +19,5 @@ tests_tmp.*
 tests/fuzz
 *.exe
 dist/
+web/s8.wasm
+web/first_song.s8

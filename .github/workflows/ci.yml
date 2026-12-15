@@ -26,6 +26,16 @@ jobs:
       - name: Fuzz every parser under AddressSanitizer + UBSan
         run: ./nob fuzz
 
+      - name: Browser player (clang, wasm32) sounds exactly like the native build
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y lld
+          ./nob web
+          native=$(./tests/run_tests --example-hash)
+          browser=$(node tests/web_check.js)
+          echo "native $native, browser $browser"
+          test "$native" = "$browser"
+
       - name: blargg's test ROMs on the emulated CPU
         run: |
           ./nob fetch-roms
