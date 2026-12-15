@@ -876,22 +876,22 @@ static uint8_t *build_gbs(GbSys *s, const Watch *w, const int *list, int n, size
     size_t body = (size_t)(top + 1) * 0x4000;
     uint8_t *out = calloc(1, body + 0x70);
     if (!out) return NULL;
-    uint8_t *rom = out + 0x70 - LOAD;                          /* rom[a]: what the file puts at a >= LOAD */
+#define FILE_AT(a) (out + 0x70 + ((size_t)(a) - LOAD))         /* what the file puts at a >= LOAD */
     for (int b = 0; b < banks && b <= top; b++) {
         if (!in_use[b]) continue;
         size_t from = b ? (size_t)b * 0x4000 : LOAD;
-        memcpy(rom + from, s->rom + from, (size_t)(b + 1) * 0x4000 - from);
+        memcpy(FILE_AT(from), s->rom + from, (size_t)(b + 1) * 0x4000 - from);
     }
-    if (w->rst) memcpy(rom + LOAD, s->rom, 0x40);
+    if (w->rst) memcpy(FILE_AT(LOAD), s->rom, 0x40);
     int moved = hole + 320;
-    if (low) memcpy(rom + moved, s->rom, LOAD);
+    if (low) memcpy(FILE_AT(moved), s->rom, LOAD);
     for (size_t i = 0; low && i + 2 < s->rom_size; i++) {      /* calls and jumps into the moved part */
         if (!(used[i] & 2)) continue;
         uint8_t op = s->rom[i];
         int to = s->rom[i + 1] | s->rom[i + 2] << 8;
         if ((op != 0xC3 && op != 0xCD && (op & 0xE7) != 0xC2 && (op & 0xE7) != 0xC4) || to >= LOAD) continue;
         size_t at = i < LOAD ? i + (size_t)moved : i;
-        rom[at + 1] = (uint8_t)(to + moved); rom[at + 2] = (uint8_t)((to + moved) >> 8);
+        FILE_AT(at)[1] = (uint8_t)(to + moved); FILE_AT(at)[2] = (uint8_t)((to + moved) >> 8);
     }
 
     /* the data banks: a table of tracks, then the memory */
@@ -900,7 +900,7 @@ static uint8_t *build_gbs(GbSys *s, const Watch *w, const int *list, int n, size
     *g = p->snap;
     g->rom = s->rom;
     uint8_t (*read)(void *, uint16_t) = p->snap.cpu.read;
-    Code d = { rom + data[0] * 0x4000, 0 };
+    Code d = { FILE_AT(data[0] * 0x4000), 0 };
     for (int i = 0; i < n; i++) {
         put(&d, p->track[list[i]].id); put(&d, p->track[list[i]].trig); put(&d, p->track[list[i]].bank);
     }
@@ -910,14 +910,14 @@ static uint8_t *build_gbs(GbSys *s, const Watch *w, const int *list, int n, size
     memory(&d, g, read, 0xC000, 0xE000);
     memory(&d, g, read, 0xFF80, 0xFFFF);
     if (need == 2) {
-        Code e = { rom + data[1] * 0x4000, 0x300 };
+        Code e = { FILE_AT(data[1] * 0x4000), 0x300 };
         memory(&e, g, read, 0xA000, 0xC000);
     }
     int sp = g->cpu.sp;
     free(g);
 
     /* the driver */
-    Code c = { rom + hole, 0 };
+    Code c = { FILE_AT(hole), 0 };
     static const uint8_t COPY[] = {                            /* A = bank: restore its memory */
         0xEA, 0x00, 0x20, 0x21, 0x00, 0x43,                    /* LD (2000),A; LD HL,4300 */
         0x2A, 0x5F, 0x2A, 0x57, 0xB7, 0xC8, 0x2A, 0x4F, 0x2A, 0x47,   /* DE = to (0: done), BC = length */
