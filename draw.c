@@ -104,6 +104,33 @@ static void draw_instr(int top) {
     }
 }
 
+/* a wave, 16 columns (every other sample) by 4 rows of eighth blocks */
+static void draw_mini_wave(int x, int y, const uint8_t *w) {
+    for (int i = 0; i < 16; i++) {
+        int v = ((w[i] >> 4) + (w[i] & 15) + 1) / 2;          /* average of the pair */
+        int eighths = 2 + v * 2;                              /* 2..32 */
+        for (int r = 0; r < 4; r++) {
+            int e = eighths - (3 - r) * 8;
+            if (e >= 8) put_ch(x + i, y + r, 0x2588, A_BAR);
+            else if (e > 0) put_ch(x + i, y + r, 0x2580 + (uint32_t)e, A_BAR);
+        }
+    }
+}
+
+static void draw_synth(int top) {
+    int n = ed.item[SCR_SYNTH];
+    for (int r = 0; r < N_SFIELD; r++) {
+        put(1, top + r, A_HEAD, SFIELD[r].label);
+        draw_cell(12, top + r, r, 0, 1);
+    }
+    putf(22, top, A_DIM, "frame 0  wave %02X", n * GBT_SYNTH_FRAMES);
+    draw_mini_wave(22, top + 1, song.waves[n * GBT_SYNTH_FRAMES]);
+    putf(22, top + 6, A_DIM, "frame F  wave %02X", n * GBT_SYNTH_FRAMES + 15);
+    draw_mini_wave(22, top + 7, song.waves[n * GBT_SYNTH_FRAMES + 15]);
+    putf(1, top + N_SFIELD + 1, A_DIM, "renders waves %02X-%02X: play with an instrument's", n * 16, n * 16 + 15);
+    putf(1, top + N_SFIELD + 2, A_DIM, "wave %02X, wave_frames 10, wave_speed 1-4", n * 16);
+}
+
 static void draw_table(int top) {
     draw_rows_header(top, "   V TR CMD CMD");
     const GbtTable *t = &song.tables[ed.item[SCR_TABLE]];
@@ -255,8 +282,8 @@ static void draw_help(void) {
         "F6       stop          F9 or Ctrl-F  follow playback with the cursor",
         "Ctrl-S save  Ctrl-W save as  Ctrl-O open  Ctrl-Q quit  Ctrl-T export stems",
         "Ctrl-E export: the name picks the format (.wav, .vgm, .gbs or a .gb ROM)",
-        "WAVE: Up/Down change sample, s t w q = sine triangle saw square",
-        "KIT: Enter .wav, w speak (ARPAbet), n name, p preview, Del remove, b drums, x clear",
+        "WAVE: Up/Down sample, s t w q shapes   SYNTH n: edits re-render waves n0-nF",
+        "KIT: Enter .wav, w speak words, n name, p preview, Del remove, b drums, x clear",
     };
     int n = (int)(sizeof L / sizeof L[0]);
     for (int i = 0; i < n && 2 + i < H; i++) put(2, 2 + i, i == 0 ? A_TITLE : A_NORM, L[i]);
@@ -298,6 +325,7 @@ void draw(void) {
         case SCR_TABLE:   draw_table(top - 1); break;
         case SCR_GROOVE:  draw_groove(top - 1); break;
         case SCR_WAVE:    draw_wave(top); break;
+        case SCR_SYNTH:   draw_synth(top); break;
         case SCR_KIT:     draw_kit(top - 1); break;
         case SCR_PROJECT: draw_project(top); break;
         }

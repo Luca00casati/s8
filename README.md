@@ -150,6 +150,24 @@ vowel's first two formants within 7% of their targets, fricatives centred
 where they should be (S 4.9 kHz, SH 3.0 kHz). `--say` files are normalised,
 since one channel alone is only a quarter of the Game Boy's mix.
 
+## Wave synth
+
+The SYNTH screen (and `synth` lines in `.s8`) makes wave-channel sounds that
+move, like LSDJ's synth: synth `n` renders 16 waves, `n0` to `nF`, morphing
+from the start values to the end values. An instrument plays them with
+`wave` `n0`, `wave_frames` `10`.
+
+- **shape**: sine, triangle, saw, square;
+- **filter**: lowpass, highpass, bandpass or off, with **resonance** 0-F;
+- **distortion**: clip, or fold (brighter when driven);
+- start and end values: **volume** (over `80` drives the distortion),
+  **cutoff**, **phase** (squeezes the wave into the start of the period),
+  **vshift** (shifts it up, wrapping round).
+
+Each wave is computed at 512 samples per period (state-variable filter run
+until it settles), then averaged to 32 samples and quantised to 4 bits; no
+libm. Editing a synth overwrites its 16 waves.
+
 ## Exporting songs (`.vgm`, `.gbs`, `.gb`)
 
 `./song --vgm` / `--gbs` / `--rom`, or `Ctrl-E` in the editor with a `.vgm`,

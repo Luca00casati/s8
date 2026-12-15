@@ -81,10 +81,16 @@ The wave channel plays a 32-sample waveform. On the WAVE screen, `s`, `t`,
 `w` and `q` fill the current wave with a sine, triangle, saw or square, and
 `Up` / `Down` change single samples.
 
-For a moving bass, the example's instrument `02` steps through six waves
-(`wave` `10`, `wave_frames` `06`, `wave_speed` `03`, `wave_loop`
-`pingpong`): waves `10` to `15` morph from a saw into a square. Bass notes
-are C-3, A-2, F-2 and G-2, on the beat.
+For a bass that moves, use the **wave synth**. On the SYNTH screen (after
+WAVE), synth `01` renders 16 waves, `10` to `1F`, that morph from the start
+values of its parameters to the end values. The example's synth is a saw
+through a lowpass filter that closes (`cutoff` `D0`, `cutoff end` `30`),
+with a little `resonance` (`7`). The two small pictures show the first and
+last wave as you edit.
+
+Then instrument `02` plays the 16 waves in turn: `wave` `10`,
+`wave_frames` `10` (16), `wave_speed` `02`, `wave_loop` `pingpong`. Bass
+notes are C-3, A-2, F-2 and G-2, on the beat.
 
 ## 7. Drums
 

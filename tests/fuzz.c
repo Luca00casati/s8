@@ -55,6 +55,7 @@ static uint8_t a[1 << 17], b[1 << 17];
 
 static void fuzz_s8(int iters) {
     demo_song(&song);
+    song.synths[3].filter = GBT_FLT_BANDPASS; song.synths[3].cutoff_end = 0x40;   /* a synth line too */
     FILE *f = tmpfile();
     gbt_song_write(&song, f);
     size_t n = (size_t)ftell(f);

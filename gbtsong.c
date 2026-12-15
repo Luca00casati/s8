@@ -61,6 +61,16 @@ static void write_instr(FILE *f, int i, const GbtInstrument *in, const GbtInstru
     if (n) fprintf(f, "instr %02X%s\n", i, buf);
 }
 
+static void write_synth(FILE *f, int i, const GbtSynth *y) {
+    GbtSynth d;
+    gbt_synth_default(&d);
+    if (!memcmp(y, &d, sizeof d)) return;
+    fprintf(f, "synth %X shape=%s filter=%s resonance=%X dist=%s", i, GBT_SYNTH_SHAPES[y->shape & 3],
+            GBT_SYNTH_FILTERS[y->filter & 3], y->resonance & 15, GBT_SYNTH_DISTS[y->distortion & 1]);
+    fprintf(f, " volume=%02X volume_end=%02X cutoff=%02X cutoff_end=%02X", y->volume, y->volume_end, y->cutoff, y->cutoff_end);
+    fprintf(f, " phase=%02X phase_end=%02X vshift=%02X vshift_end=%02X\n", y->phase, y->phase_end, y->vshift, y->vshift_end);
+}
+
 static int phrase_empty(const GbtPhrase *p) {
     for (int r = 0; r < GBT_ROWS; r++)
         if (p->row[r].note || p->row[r].instr != GBT_NONE || p->row[r].cmd) return 0;
@@ -76,6 +86,7 @@ int gbt_song_write(const GbtSong *s, FILE *f) {
 
     fputs("\n# instruments\n", f);
     for (int i = 0; i < GBT_NUM_INSTR; i++) write_instr(f, i, &s->instr[i], &d->instr[i]);
+    for (int i = 0; i < GBT_NUM_SYNTHS; i++) write_synth(f, i, &s->synths[i]);
 
     for (int t = 0; t < GBT_NUM_TABLES; t++) {
         const GbtTable *tb = &s->tables[t];
@@ -225,6 +236,46 @@ static int name_index(const char *v, const char *const *names, int n) {
     return -1;
 }
 
+/* synth N key=value...: the parameters only; the waves are saved as waves */
+static int parse_synth(Parser *ps, char **tok, int n) {
+    int id = n >= 2 ? hexnum(tok[1]) : -1;
+    if (id < 0 || id >= GBT_NUM_SYNTHS) return fail(ps, ps->line, "bad synth number");
+    GbtSynth *y = &ps->s->synths[id];
+    for (int i = 2; i < n; i++) {
+        char *eq = strchr(tok[i], '=');
+        if (!eq) return fail(ps, ps->line, "expected key=value");
+        *eq = 0;
+        const char *k = tok[i], *v = eq + 1;
+        int x;
+        if (!strcmp(k, "shape")) {
+            if ((x = name_index(v, GBT_SYNTH_SHAPES, 4)) < 0) return fail(ps, ps->line, "bad shape");
+            y->shape = (uint8_t)x; continue;
+        }
+        if (!strcmp(k, "filter")) {
+            if ((x = name_index(v, GBT_SYNTH_FILTERS, 4)) < 0) return fail(ps, ps->line, "bad filter");
+            y->filter = (uint8_t)x; continue;
+        }
+        if (!strcmp(k, "dist")) {
+            if ((x = name_index(v, GBT_SYNTH_DISTS, 2)) < 0) return fail(ps, ps->line, "bad dist");
+            y->distortion = (uint8_t)x; continue;
+        }
+        x = hexnum(v);
+        if (x < 0 || x > 0xFF) return fail(ps, ps->line, "bad value");
+        uint8_t b = (uint8_t)x;
+        if      (!strcmp(k, "resonance"))  { if (b > 15) return fail(ps, ps->line, "bad resonance"); y->resonance = b; }
+        else if (!strcmp(k, "volume"))      y->volume = b;
+        else if (!strcmp(k, "volume_end"))  y->volume_end = b;
+        else if (!strcmp(k, "cutoff"))      y->cutoff = b;
+        else if (!strcmp(k, "cutoff_end"))  y->cutoff_end = b;
+        else if (!strcmp(k, "phase"))       y->phase = b;
+        else if (!strcmp(k, "phase_end"))   y->phase_end = b;
+        else if (!strcmp(k, "vshift"))      y->vshift = b;
+        else if (!strcmp(k, "vshift_end"))  y->vshift_end = b;
+        else return fail(ps, ps->line, "unknown synth field");
+    }
+    return 0;
+}
+
 static int parse_instr(Parser *ps, char **tok, int n) {
     int id = n >= 2 ? hexnum(tok[1]) : -1;
     if (id < 0 || id >= GBT_NUM_INSTR) return fail(ps, ps->line, "bad instrument number");
@@ -302,6 +353,7 @@ static int parse_block(Parser *ps, char **tok, int n, BodyLine *body, int nbody)
         return 0;
     }
     if (!strcmp(kw, "instr")) return parse_instr(ps, tok, n);
+    if (!strcmp(kw, "synth")) return parse_synth(ps, tok, n);
     if (!strcmp(kw, "groove")) {
         int g = n >= 2 ? hexnum(tok[1]) : -1;
         uint8_t ticks[GBT_ROWS];

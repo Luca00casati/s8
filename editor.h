@@ -11,7 +11,7 @@
 #define RATE 44100
 
 enum { SCR_SONG, SCR_CHAIN, SCR_PHRASE, SCR_INSTR, SCR_TABLE, SCR_GROOVE,
-       SCR_WAVE, SCR_KIT, SCR_PROJECT, SCR_COUNT };
+       SCR_WAVE, SCR_SYNTH, SCR_KIT, SCR_PROJECT, SCR_COUNT };
 
 
 extern const char *const SCR_NAME[SCR_COUNT];
@@ -92,6 +92,8 @@ void copy_paste(int paste);
 void draw(void);
 extern const InstrField IFIELD[];
 extern const int N_IFIELD;
+extern const InstrField SFIELD[];
+extern const int N_SFIELD;
 extern const char *const MODEL_NAMES[];
 extern const char *const CMD_HELP[26];
 void undo_free(void);

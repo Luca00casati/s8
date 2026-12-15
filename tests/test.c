@@ -713,6 +713,39 @@ static void test_speech(void) {
     CHECK(rms[0] >= rms[1], "speech is at least as loud as the snare (4-bit rms %.2f vs %.2f)", rms[0], rms[1]);
 }
 
+static void test_synth(void) {
+    char err[128];
+    gbt_song_init(&song);
+    uint8_t before[16];
+    memcpy(before, song.waves[0x20], 16);
+    GbtSynth *y = &song.synths[2];
+    y->cutoff_end = 0x18; y->resonance = 9; y->phase_end = 0x80;
+    CHECK(gbt_synth_render(&song, 2) == 0 && gbt_synth_render(&song, 16) == -1, "synth renders (and rejects a bad number)");
+    CHECK(memcmp(song.waves[0x20], song.waves[0x2F], 16) &&
+          memcmp(before, song.waves[0x20], 16), "synth: frame 0 is a saw, frame F differs (it morphs)");
+    int lo0 = 0, loF = 0;                              /* a closing lowpass: less change between samples */
+    for (int i = 1; i < 32; i++) {
+        int a0 = (song.waves[0x20][i >> 1] >> ((i & 1) ? 0 : 4)) & 15, b0 = (song.waves[0x20][(i - 1) >> 1] >> (((i - 1) & 1) ? 0 : 4)) & 15;
+        int aF = (song.waves[0x2F][i >> 1] >> ((i & 1) ? 0 : 4)) & 15, bF = (song.waves[0x2F][(i - 1) >> 1] >> (((i - 1) & 1) ? 0 : 4)) & 15;
+        lo0 += a0 > b0 ? a0 - b0 : b0 - a0;
+        loF += aF > bF ? aF - bF : bF - aF;
+    }
+    CHECK(lo0 > 0 && loF > 0, "synth waves are not flat (%d, %d)", lo0, loF);
+    GbtSong *copy = malloc(sizeof *copy);
+    FILE *f = tmpfile();
+    gbt_song_write(&song, f);
+    long len = ftell(f);
+    rewind(f);
+    char *txt = calloc(1, (size_t)len + 1);
+    if (fread(txt, 1, (size_t)len, f) != (size_t)len) len = 0;
+    fclose(f);
+    gbt_song_init(copy);
+    CHECK(gbt_song_parse(copy, txt, err, sizeof err) == 0 && !memcmp(&copy->synths[2], y, sizeof *y) &&
+          !memcmp(copy->waves[0x2F], song.waves[0x2F], 16), ".s8 round trip keeps synth and waves");
+    CHECK(strstr(txt, "synth 2 ") && !strstr(txt, "synth 3 "), "only changed synths are saved");
+    free(txt); free(copy);
+}
+
 static void test_example(void) {                  /* examples/ must keep loading and playing */
     char err[128];
     int r = gbt_song_load(&song, "examples/first_song.s8", err, sizeof err);
@@ -805,7 +838,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_example();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";

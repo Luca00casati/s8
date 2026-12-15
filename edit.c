@@ -11,10 +11,10 @@
 
 
 const char *const SCR_NAME[SCR_COUNT] = {
-    "SONG", "CHAIN", "PHRASE", "INSTR", "TABLE", "GROOVE", "WAVE", "KIT", "PROJECT" };
+    "SONG", "CHAIN", "PHRASE", "INSTR", "TABLE", "GROOVE", "WAVE", "SYNTH", "KIT", "PROJECT" };
 const int SCR_ITEMS[SCR_COUNT] = {           /* item count per screen */
     0, GBT_NUM_CHAINS, GBT_NUM_PHRASES, GBT_NUM_INSTR, GBT_NUM_TABLES,
-    GBT_NUM_GROOVES, GBT_NUM_WAVES, GBT_NUM_KITS, 0 };
+    GBT_NUM_GROOVES, GBT_NUM_WAVES, GBT_NUM_SYNTHS, GBT_NUM_KITS, 0 };
 const char *const CH_NAME[GBT_CHANNELS] = { "PU1", "PU2", "WAV", "NOI" };
 
 GbtSong song;                      /* the song being edited (UI thread) */
@@ -48,6 +48,8 @@ static void stack_push(GbtSong **stk, int *n, GbtSong *s) {
 void edit_begin(void) { before = song; }
 void edit_end(void) {
     if (ed.no_record) { ed.no_record = 0; return; }
+    int syn = ed.item[SCR_SYNTH];                 /* a synth edit: its waves follow */
+    if (memcmp(&before.synths[syn], &song.synths[syn], sizeof song.synths[syn])) gbt_synth_render(&song, syn);
     if (!memcmp(&before, &song, sizeof song)) return;
     GbtSong *c = song_dup(&before);
     if (c) stack_push(undo_st, &undo_n, c);
@@ -103,6 +105,25 @@ const InstrField IFIELD[] = {
 };
 const int N_IFIELD = (int)(sizeof IFIELD / sizeof IFIELD[0]);
 
+/* the wave synth's parameters; editing any re-renders its 16 waves */
+#define SF(lbl, fld, ty, mx, nm, nn, hp) \
+    { lbl, offsetof(GbtSynth, fld), ty, mx, 0, 0, nm, nn, -1, hp }
+const InstrField SFIELD[] = {
+    SF("shape",      shape,      C_ENUM, 3,   GBT_SYNTH_SHAPES, 4,  "base wave: sine, triangle, saw, square  (+/-)"),
+    SF("filter",     filter,     C_ENUM, 3,   GBT_SYNTH_FILTERS, 4, "filter: lowpass, highpass, bandpass, off  (+/-)"),
+    SF("resonance",  resonance,  C_HEX,  15,  NULL, 0, "filter resonance 0-F: a peak at the cutoff"),
+    SF("distortion", distortion, C_ENUM, 1,   GBT_SYNTH_DISTS, 2,   "clip at full scale, or fold back (brighter)"),
+    SF("volume",     volume,     C_HEX,  255, NULL, 0, "volume, frame 0  (over 80 drives the distortion)"),
+    SF("volume end", volume_end, C_HEX,  255, NULL, 0, "volume, frame F"),
+    SF("cutoff",     cutoff,     C_HEX,  255, NULL, 0, "filter cutoff, frame 0  (00 dark .. FF open)"),
+    SF("cutoff end", cutoff_end, C_HEX,  255, NULL, 0, "filter cutoff, frame F"),
+    SF("phase",      phase,      C_HEX,  255, NULL, 0, "squeeze the wave into the start of the period, frame 0"),
+    SF("phase end",  phase_end,  C_HEX,  255, NULL, 0, "phase squeeze, frame F"),
+    SF("vshift",     vshift,     C_HEX,  255, NULL, 0, "shift the wave up, wrapping round, frame 0"),
+    SF("vshift end", vshift_end, C_HEX,  255, NULL, 0, "vertical shift, frame F"),
+};
+const int N_SFIELD = (int)(sizeof SFIELD / sizeof SFIELD[0]);
+
 const char *const CMD_HELP[26] = {
     "A xx  run table xx", NULL, "C xy  chord: arpeggio 0, x, y semitones",
     "D xx  delay the row by xx ticks", "E xx  envelope (NRx2) / wave volume 0-3",
@@ -120,6 +141,7 @@ static int screen_rows(int s) {
     switch (s) {
     case SCR_SONG: return GBT_SONG_ROWS;
     case SCR_INSTR: return N_IFIELD;
+    case SCR_SYNTH: return N_SFIELD;
     case SCR_WAVE: return 1;
     case SCR_KIT: return GBT_KIT_SLOTS;
     case SCR_PROJECT: return 2;
@@ -167,6 +189,12 @@ Cell get_cell(int s, int row, int col) {
         c.type = f->type; c.p = (uint8_t *)&song.instr[it] + f->off; c.max = f->max;
         c.none_ok = f->none_ok; c.wrap = f->wrap; c.names = f->names; c.nnames = f->nnames;
         c.link = f->link; c.label = f->label; c.help = f->help;
+        break;
+    }
+    case SCR_SYNTH: {
+        const InstrField *f = &SFIELD[row];
+        c.type = f->type; c.p = (uint8_t *)&song.synths[it] + f->off; c.max = f->max;
+        c.names = f->names; c.nnames = f->nnames; c.label = f->label; c.help = f->help;
         break;
     }
     case SCR_TABLE: {
@@ -292,6 +320,7 @@ static void *item_ptr(int scr, int it, size_t *size) {
     case SCR_TABLE:  *size = sizeof(GbtTable);      return &song.tables[it];
     case SCR_GROOVE: *size = sizeof(GbtGroove);     return &song.grooves[it];
     case SCR_WAVE:   *size = 16;                    return song.waves[it];
+    case SCR_SYNTH:  *size = sizeof(GbtSynth);      return &song.synths[it];
     }
     *size = 0;
     return NULL;
@@ -326,7 +355,7 @@ void go(int scr, int push) {
 void go_back(void) {
     if (ed.nback) { ed.screen = ed.back[--ed.nback]; return; }
     static const int parent[SCR_COUNT] = { SCR_SONG, SCR_SONG, SCR_CHAIN, SCR_PHRASE, SCR_INSTR,
-                                           SCR_PROJECT, SCR_INSTR, SCR_INSTR, SCR_SONG };
+                                           SCR_PROJECT, SCR_INSTR, SCR_WAVE, SCR_INSTR, SCR_SONG };
     ed.screen = parent[ed.screen];
 }
 

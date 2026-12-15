@@ -2,14 +2,14 @@ s8song 1
 tempo 128
 
 # instruments
-instr 00 envelope=B3 duty=02 vib=sine
+instr 00 envelope=B3 vib=sine
 instr 01 envelope=72 duty=01 pan=L
-instr 02 wave=10 wave_frames=06 wave_speed=03 wave_loop=pingpong
+instr 02 wave=10 wave_frames=10 wave_speed=02 wave_loop=pingpong
 instr 03 envelope=F2 table=00
 instr 04 envelope=D2
 instr 05 envelope=51 noise_7bit=01
+synth 1 shape=saw filter=lowpass resonance=7 dist=clip volume=FF volume_end=FF cutoff=D0 cutoff_end=30 phase=00 phase_end=00 vshift=00 vshift_end=00
 
-# kick: the noise pitch drops fast, then holds
 table 00
   - 18 --- ---
   - 0E --- ---
@@ -28,13 +28,47 @@ table 00
   - F4 --- ---
   - F4 --- ---
 
-# bass synth: saw (10) morphing to a square (15)
-wave 10 00112233445566778899AABBCCDDEEFF
-wave 11 334455556677889966778899AAAABBCC
-wave 12 667777888899AAAA5555667777888899
-wave 13 9999AAAABBBBBBCC3344444455556666
-wave 14 CCCCCCDDDDDDDDDD2222222222333333
-wave 15 FFFFFFFFFFFFFFFF0000000000000000
+# waves
+wave 10 31122233445566778899AAABBCCDDEEF
+wave 11 31122233445566778899AAABBCCDDEEF
+wave 12 411222334455667788999AABBCCDDEEF
+wave 13 411222334455667788999AABBCCDDEEF
+wave 14 501122334455667788999AABBCCDDEEF
+wave 15 601122334455667788999AABBCCDDEEF
+wave 16 601122334455667788899AABBCCDDEEF
+wave 17 701122334455667788899AABBCCDDEEF
+wave 18 901222334455667778899AABBCCDDEEF
+wave 19 A10122334455667778899AABBCCDDEEE
+wave 1A B20122334455666778899AABBCCDDDEE
+wave 1B C40012334445566778899AABBCCCDDEE
+wave 1C D61002334445566778899AAABBCCDDEE
+wave 1D D941002334455667788899AABBCCDDEE
+wave 1E EB73100123455666778899AABBCCCDDE
+wave 1F EC974211122345567788899AABBCCDDE
+
+chain 00
+  00 00
+  01 00
+  02 00
+  03 00
+
+chain 01
+  04 00
+  05 00
+  06 00
+  07 00
+
+chain 02
+  08 00
+  09 00
+  0A 00
+  0B 00
+
+chain 03
+  0C 00
+  0C 00
+  0C 00
+  0D 00
 
 phrase 00
   E-5 00 ---
@@ -287,30 +321,6 @@ phrase 0D
   A-5 04 ---
   A-5 04 R12
   --- -- ---
-
-chain 00
-  00 00
-  01 00
-  02 00
-  03 00
-
-chain 01
-  04 00
-  05 00
-  06 00
-  07 00
-
-chain 02
-  08 00
-  09 00
-  0A 00
-  0B 00
-
-chain 03
-  0C 00
-  0C 00
-  0C 00
-  0D 00
 
 song
   00 00 01 02 03

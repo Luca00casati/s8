@@ -77,6 +77,7 @@ void gbt_song_init(GbtSong *s) {
     uint8_t tri[32];
     gbt_wave_shape(tri, GBT_WAVE_TRIANGLE, 0);
     for (int i = 0; i < GBT_NUM_WAVES; i++) gbt_wave_set(s, i, tri);
+    for (int i = 0; i < GBT_NUM_SYNTHS; i++) gbt_synth_default(&s->synths[i]);
     s->tempo = 128;
 }
 

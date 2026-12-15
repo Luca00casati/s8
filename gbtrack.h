@@ -97,6 +97,22 @@ typedef struct {
     uint8_t param[2][GBT_ROWS];
 } GbtTable;
 typedef struct { uint8_t ticks[GBT_ROWS]; } GbtGroove;   /* 0 ends the cycle */
+
+/* Wave synth (gbtsynth.c): 16 waves morphing from the start values to the
+ * end values; play them with an instrument's wave = n*16, wave_frames = 16. */
+#define GBT_NUM_SYNTHS   16
+#define GBT_SYNTH_FRAMES 16
+enum { GBT_SYN_SINE, GBT_SYN_TRIANGLE, GBT_SYN_SAW, GBT_SYN_SQUARE };
+enum { GBT_FLT_LOWPASS, GBT_FLT_HIGHPASS, GBT_FLT_BANDPASS, GBT_FLT_OFF };
+enum { GBT_DIST_CLIP, GBT_DIST_FOLD };
+typedef struct {
+    uint8_t shape, filter, resonance, distortion;   /* resonance 0-F */
+    uint8_t volume, volume_end;                     /* 00-FF, start and end */
+    uint8_t cutoff, cutoff_end;                     /* 00 dark .. FF open */
+    uint8_t phase, phase_end;                       /* squeeze the period */
+    uint8_t vshift, vshift_end;                     /* shift up, wrapping */
+} GbtSynth;
+extern const char *const GBT_SYNTH_SHAPES[4], *const GBT_SYNTH_FILTERS[4], *const GBT_SYNTH_DISTS[2];
 typedef struct {
     uint16_t start[GBT_KIT_SLOTS], length[GBT_KIT_SLOTS];   /* in samples   */
     char     name[GBT_KIT_SLOTS][4];                      /* e.g. "KIK"   */
@@ -137,9 +153,15 @@ typedef struct {
     GbtTable      tables[GBT_NUM_TABLES];
     GbtGroove     grooves[GBT_NUM_GROOVES];
     uint8_t       waves[GBT_NUM_WAVES][16];   /* packed 4-bit, high nibble first */
+    GbtSynth      synths[GBT_NUM_SYNTHS];     /* synth n renders waves n*16..n*16+15 */
     GbtKit        kits[GBT_NUM_KITS];
     int           tempo;                      /* BPM */
 } GbtSong;
+
+/* ---------------- wave synth ---------------- */
+void gbt_synth_default(GbtSynth *y);
+/* render synth n into waves n*16 .. n*16+15; 0, or -1 for a bad n */
+int  gbt_synth_render(GbtSong *s, int n);
 
 /* ---------------- song building ---------------- */
 void gbt_song_init(GbtSong *s);   /* everything empty; defaults; tempo 128 */
