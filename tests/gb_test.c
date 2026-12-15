@@ -39,7 +39,7 @@ static void press(SDL_Scancode key, SDL_Keycode sym, int down) {
 
 int main(int argc, char **argv) {
     static uint8_t rom[0x8000];
-    const char *path = "tests_tmp.gb", *save = "tests_tmp.sav", *pads = "tests_tmp.pads";
+    const char *path = "tests_tmp.gb", *save = "tests_tmp.sav", *pads = "tests_tmp.pads", *state = "tests_tmp.state";
     char *args[] = { (char *)"gb", (char *)"--frames", (char *)"30", (char *)"--scale", (char *)"1", (char *)path, NULL };
     (void)argc; (void)argv;
     memcpy(rom + 0x150, GAME, sizeof GAME);
@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
     rom[0x147] = 0x03; rom[0x149] = 2;
     FILE *f = fopen(path, "wb");
     if (!f || fwrite(rom, 1, sizeof rom, f) != sizeof rom || fclose(f)) { perror(path); return 1; }
-    remove(save); remove(pads);
+    remove(save); remove(pads); remove(state);
     snprintf(pad_file, sizeof pad_file, "%s", pads);           /* not the user's */
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
     SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
@@ -70,6 +70,7 @@ int main(int argc, char **argv) {
     renderer = SDL_CreateRenderer(window, -1, 0);
     texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, GB_SCREEN_W, GB_SCREEN_H);
     audio = 0;
+    gb_rewind_init(&history, 1 << 20);
     sys.screen = screen;
     CHECK(open_game(path) == 0 && !strcmp(SDL_GetWindowTitle(window), "S8 TEST"), "title: %s", SDL_GetWindowTitle(window));
     CHECK(seen() == 0, "nothing is pressed");
@@ -80,6 +81,21 @@ int main(int argc, char **argv) {
     press(SDL_SCANCODE_P, SDLK_p, 1); events(); CHECK(paused, "P pauses");
     press(SDL_SCANCODE_P, SDLK_p, 1); events(); CHECK(!paused, "and goes on");
     show();
+
+    /* save states */
+    uint64_t then;
+    press(SDL_SCANCODE_F8, SDLK_F8, 1); events();
+    CHECK(strstr(SDL_GetWindowTitle(window), "no saved state"), "title: %s", SDL_GetWindowTitle(window));
+    press(SDL_SCANCODE_F5, SDLK_F5, 1); events(); then = sys.real_clock;
+    CHECK(!strcmp(SDL_GetWindowTitle(window), "S8 TEST - state saved"), "title: %s", SDL_GetWindowTitle(window));
+    for (int i = 0; i < 20; i++) run_frame(0);
+    uint64_t later = sys.real_clock;
+    paused = 1;
+    press(SDL_SCANCODE_F8, SDLK_F8, 1); events();
+    CHECK(sys.real_clock == then && !paused, "F8 goes back to it");
+    CHECK(gb_rewind_pop(&history, &sys) == 1 && sys.real_clock == later, "and rewinding undoes that");
+    notice_at -= 3000; show();
+    CHECK(!strcmp(SDL_GetWindowTitle(window), "S8 TEST"), "the notice goes away");
 
 #if SDL_VERSION_ATLEAST(2, 0, 14)
     int dev = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
@@ -106,6 +122,19 @@ int main(int argc, char **argv) {
             SDL_JoystickSetVirtualButton(j, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 1);
             seen();
             CHECK(fast, "right shoulder: fast");
+            SDL_JoystickSetVirtualButton(j, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 0);
+            for (int i = 0; i < 60; i++) seen();
+            uint64_t now = sys.real_clock;
+            SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_TRIGGERLEFT, 32767);
+            for (int i = 0; i < 20; i++) seen();               /* 40 steps of 2 frames */
+            CHECK(rewinding && now - sys.real_clock > 70 * (uint64_t)FRAME && now - sys.real_clock < 90 * (uint64_t)FRAME,
+                  "left trigger rewinds: %.1f frames", (double)(now - sys.real_clock) / FRAME);
+            SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_TRIGGERLEFT, -32768);
+            now = sys.real_clock; seen();
+            CHECK(!rewinding && sys.real_clock > now, "and the game goes on from there");
+            SDL_JoystickSetVirtualButton(j, SDL_CONTROLLER_BUTTON_LEFTSTICK, 1); events(); now = sys.real_clock; seen();
+            SDL_JoystickSetVirtualButton(j, SDL_CONTROLLER_BUTTON_RIGHTSTICK, 1); events();
+            CHECK(sys.real_clock == now, "pressing the sticks saves and loads the state");
         }
         SDL_JoystickDetachVirtual(dev);
         events();
@@ -154,8 +183,9 @@ int main(int argc, char **argv) {
     }
 #endif
     gb_sys_free(&sys);
+    gb_rewind_free(&history);
     SDL_Quit();
-    remove(path); remove(save); remove(pads);
+    remove(path); remove(save); remove(pads); remove(state);
     printf("%d/%d checks of ./gb passed\n", checks - failures, checks);
     return failures != 0;
 }

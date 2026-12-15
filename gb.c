@@ -5,7 +5,7 @@
  *
  * Sound sets the pace: a frame is run whenever the sound queue gets short, so
  * the game runs at the Game Boy's 59.73 pictures a second on any display.
- * Battery saves go to GAME.sav next to the ROM.
+ * Battery saves go to GAME.sav next to the ROM, save states to GAME.state.
  */
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
@@ -14,12 +14,16 @@
 #include <string.h>
 #include <time.h>
 #include "gbsys.h"
+#include "gbstate.h"
+#include "palettes.h"
 
 #define RATE      48000
 #define FRAME     70224                /* clocks in a picture */
 #define QUEUE_MS  50                   /* sound kept ready */
 #define MAX_PADS  8
 #define DEAD_ZONE 12000                /* of a stick's 32767 */
+#define REWIND_EVERY 2                 /* frames between two steps back */
+#define REWIND_MEMORY (32 << 20)
 
 static GbSys sys;
 static uint16_t screen[GB_SCREEN_W * GB_SCREEN_H];
@@ -28,6 +32,10 @@ static uint32_t rgb[2][32768];         /* 15-bit colour to the display's: plain,
 static char rom_path[4096];
 static int loaded, machine, palette, lcd_colors = 1, paused, muted, fast, quit;
 static int tapped;                     /* pressed since the last frame: not lost, however short */
+static GbRewind history;
+static int rewinding;                  /* held: the game runs backwards */
+static const char *notice;             /* in the title for 2 seconds */
+static uint32_t notice_at;
 static uint32_t save_at;               /* when to write the .sav: 2 seconds after a change */
 
 static SDL_Window *window;
@@ -39,28 +47,11 @@ static char pad_file[4096];            /* the layouts set up with F2 */
 static struct { int step, axis_rest[16]; SDL_JoystickID id; char map[512]; } setup = { -1, { 0 }, 0, "" };
 
 /* ---------------- colours ---------------- */
-#define C(r, g, b) ((uint16_t)((r) >> 3 | (g) >> 3 << 5 | (b) >> 3 << 10))
-static const struct { const char *name; uint16_t c[3][4]; } PALETTES[] = {
-    { "gray",  { { C(255,255,255), C(170,170,170), C(85,85,85), C(0,0,0) },
-                 { C(255,255,255), C(170,170,170), C(85,85,85), C(0,0,0) },
-                 { C(255,255,255), C(170,170,170), C(85,85,85), C(0,0,0) } } },
-    { "green", { { C(200,208,80), C(144,160,64), C(72,104,56), C(24,48,32) },
-                 { C(200,208,80), C(144,160,64), C(72,104,56), C(24,48,32) },
-                 { C(200,208,80), C(144,160,64), C(72,104,56), C(24,48,32) } } },
-    { "color", { { C(255,255,255), C(123,255,49), C(0,99,197), C(0,0,0) },       /* objects stand out */
-                 { C(255,255,255), C(255,132,132), C(148,58,58), C(0,0,0) },
-                 { C(255,255,255), C(255,173,99), C(131,49,0), C(0,0,0) } } },
-};
-#define N_PALETTES (int)(sizeof PALETTES / sizeof *PALETTES)
 
 static void make_colors(void) {
     for (int i = 0; i < 32768; i++) {
-        int r = i & 31, g = i >> 5 & 31, b = i >> 10;
-        rgb[0][i] = 0xFF000000u | (uint32_t)((r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2));
-        /* the colour LCD mixes its subpixels and never gets very bright */
-        int R = r * 26 + g * 4 + b * 2, G = g * 24 + b * 8, B = r * 6 + g * 4 + b * 22;
-        R = (R > 960 ? 960 : R) >> 2; G = (G > 960 ? 960 : G) >> 2; B = (B > 960 ? 960 : B) >> 2;
-        rgb[1][i] = 0xFF000000u | (uint32_t)(R << 16 | G << 8 | B);
+        rgb[0][i] = 0xFF000000u | gb_sys_rgb((uint16_t)i, 0);
+        rgb[1][i] = 0xFF000000u | gb_sys_rgb((uint16_t)i, 1);
     }
 }
 
@@ -70,7 +61,10 @@ static void set_palette(int n) {
 }
 
 static void draw_setup(void);
+static void set_title(void);
+static void tell(const char *text) { notice = text; notice_at = SDL_GetTicks(); set_title(); }
 static void show(void) {
+    if (notice && SDL_GetTicks() - notice_at > 2000) { notice = NULL; set_title(); }
     const uint32_t *map = rgb[sys.color && lcd_colors];
     for (int i = 0; i < GB_SCREEN_W * GB_SCREEN_H; i++) pixels[i] = map[screen[i] & 0x7FFF];
     if (setup.step >= 0) draw_setup();
@@ -83,15 +77,15 @@ static void show(void) {
 
 static const char *setup_title(void);
 static void set_title(void) {
-    char name[17] = "", text[128];
+    char name[17] = "", text[160];
     if (loaded)
         for (int i = 0; i < 16; i++) {                         /* CGB titles are shorter */
             int c = sys.rom[0x134 + i];
             if (c < 0x20 || c > 0x7E) break;
             name[i] = (char)c;
         }
-    snprintf(text, sizeof text, "%s%s%s", loaded ? name[0] ? name : "Game Boy" : "s8 - drop a Game Boy ROM here",
-             paused && loaded ? " (paused)" : "", muted ? " (muted)" : "");
+    snprintf(text, sizeof text, "%s%s%s%s%s", loaded ? name[0] ? name : "Game Boy" : "s8 - drop a Game Boy ROM here",
+             paused && loaded ? " (paused)" : "", muted ? " (muted)" : "", notice ? " - " : "", notice ? notice : "");
     SDL_SetWindowTitle(window, setup.step >= 0 ? setup_title() : text);
 }
 
@@ -126,25 +120,58 @@ static void problem(const char *text, const char *path) {
     if (window) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "s8", line, window);
 }
 
-static void save_game(void) {
-    static uint8_t data[GB_SAVE_MAX];
-    char path[4200], part[4210];
-    size_t n = loaded ? gb_sys_save(&sys, data, (int64_t)time(NULL)) : 0;
-    save_at = 0;
-    if (!n) { sys.ram_dirty = 0; return; }
-    beside(path, sizeof path, ".sav");
-    snprintf(part, sizeof part, "%s.tmp", path);               /* never leave half a save behind */
+static int write_file(const char *path, const uint8_t *data, size_t n) {
+    char part[4210];
+    snprintf(part, sizeof part, "%s.tmp", path);               /* never leave half a file behind */
     FILE *f = fopen(part, "wb");
     int ok = f && fwrite(data, 1, n, f) == n;
     if (f && fclose(f)) ok = 0;
 #ifdef _WIN32
     if (ok) remove(path);                                      /* rename doesn't replace there */
 #endif
-    if (!ok || rename(part, path)) {
+    return ok && !rename(part, path) ? 0 : -1;
+}
+
+static void save_game(void) {
+    static uint8_t data[GB_SAVE_MAX];
+    char path[4200];
+    size_t n = loaded ? gb_sys_save(&sys, data, (int64_t)time(NULL)) : 0;
+    save_at = 0;
+    if (!n) { sys.ram_dirty = 0; return; }
+    beside(path, sizeof path, ".sav");
+    if (write_file(path, data, n)) {
         static int told;
         if (!told++) problem("can't write the saved game", path);
     }
     sys.ram_dirty = 0;
+}
+
+static void save_state(void) {
+    char path[4200];
+    size_t n = loaded ? gb_state_save(&sys, NULL) : 0;
+    uint8_t *data = n ? malloc(n) : NULL;
+    if (!data) return;
+    gb_state_save(&sys, data);
+    beside(path, sizeof path, ".state");
+    if (write_file(path, data, n)) problem("can't write the save state", path);
+    else tell("state saved");
+    free(data);
+}
+
+static void load_state(void) {
+    char path[4200];
+    size_t n;
+    if (!loaded) return;
+    beside(path, sizeof path, ".state");
+    uint8_t *data = read_file(path, &n);
+    if (!data) { tell("no saved state (F5 saves one)"); return; }
+    gb_rewind_push(&history, &sys);                            /* loaded by mistake? rewind */
+    int r = gb_state_load(&sys, data, n);
+    free(data);
+    if (r) { problem(r == -2 ? "this state is of another game" : "this state is damaged, or of another version of s8", path); return; }
+    if (audio) SDL_ClearQueuedAudio(audio);
+    paused = 0;
+    tell("state loaded");
 }
 
 static int open_game(const char *path) {
@@ -158,6 +185,7 @@ static int open_game(const char *path) {
     if (gb_sys_load_rom(&sys, data, size, RATE)) { free(data); problem("not a Game Boy ROM", path); return -1; }
     free(data);
     loaded = 1; paused = 0; save_at = 0;
+    gb_rewind_clear(&history);
     snprintf(rom_path, sizeof rom_path, "%s", path);
     if (!gb_sys_supported(&sys)) problem("this cartridge has hardware that s8 doesn't know; the game may not work", path);
     beside(sav, sizeof sav, ".sav");
@@ -200,14 +228,18 @@ static int held_buttons(void) {
     int b = tapped;
     tapped = 0;
     fast = k[SDL_SCANCODE_TAB];
-    if (!(SDL_GetModState() & (KMOD_ALT | KMOD_CTRL | KMOD_GUI)))
+    rewinding = 0;
+    if (!(SDL_GetModState() & (KMOD_ALT | KMOD_CTRL | KMOD_GUI))) {
+        rewinding = k[SDL_SCANCODE_R];
         for (int i = 0; i < COUNT(KEYS); i++) if (k[KEYS[i].key]) b |= KEYS[i].button;
+    }
     for (int p = 0; p < MAX_PADS; p++) {
         if (!pad[p]) continue;
         for (int i = 0; i < COUNT(PAD); i++) if (SDL_GameControllerGetButton(pad[p], PAD[i].b)) b |= PAD[i].button;
         int x = SDL_GameControllerGetAxis(pad[p], SDL_CONTROLLER_AXIS_LEFTX), y = SDL_GameControllerGetAxis(pad[p], SDL_CONTROLLER_AXIS_LEFTY);
         b |= (x > DEAD_ZONE ? GB_KEY_RIGHT : x < -DEAD_ZONE ? GB_KEY_LEFT : 0) | (y > DEAD_ZONE ? GB_KEY_DOWN : y < -DEAD_ZONE ? GB_KEY_UP : 0);
         fast |= SDL_GameControllerGetButton(pad[p], SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+        rewinding |= SDL_GameControllerGetAxis(pad[p], SDL_CONTROLLER_AXIS_TRIGGERLEFT) > DEAD_ZONE;
     }
     if ((b & 3) == 3) b &= ~3;                                 /* a real cross can't do these */
     if ((b & 12) == 12) b &= ~12;
@@ -362,6 +394,8 @@ static void key(const SDL_KeyboardEvent *e) {
         break;
     case SDLK_r: if (ctrl && loaded) { gb_sys_restart(&sys); paused = 0; set_title(); } break;
     case SDLK_F2: setup_begin(); break;
+    case SDLK_F5: save_state(); break;
+    case SDLK_F8: load_state(); break;
     case SDLK_F12: screenshot(); break;
     case SDLK_RETURN: if (!alt) break;                         /* fall through */
     case SDLK_F11:
@@ -387,6 +421,8 @@ static void events(void) {
             for (int i = 0; i < COUNT(PAD); i++) if (e.cbutton.button == PAD[i].b) tapped |= PAD[i].button;
             if (e.cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER ||
                 (paused && e.cbutton.button == SDL_CONTROLLER_BUTTON_START)) { paused = !paused; tapped = 0; set_title(); }
+            if (e.cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSTICK) save_state();
+            if (e.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK) load_state();
             break;
         case SDL_DROPFILE: open_game(e.drop.file); SDL_free(e.drop.file); break;
         }
@@ -396,9 +432,12 @@ static void events(void) {
 /* ---------------- main loop ---------------- */
 static void run_frame(int with_sound) {
     static int16_t sound[4096 * 2];
-    gb_sys_set_keys(&sys, held_buttons());
+    static int count;
+    int keys = held_buttons(), back = rewinding && gb_rewind_pop(&history, &sys) >= 0;
+    if (!back) gb_sys_set_keys(&sys, keys);                    /* else those of back then */
     int n = gb_sys_run_frame(&sys, sound, 4096);
-    if (muted) memset(sound, 0, sizeof sound);
+    if (!back && ++count % REWIND_EVERY == 0) gb_rewind_push(&history, &sys);
+    if (muted || back) memset(sound, 0, sizeof sound);
     if (audio && with_sound) SDL_QueueAudio(audio, sound, (Uint32)n * 4);
     if (sys.ram_dirty) { sys.ram_dirty = 0; if (!save_at) save_at = (SDL_GetTicks() + 2000) | 1; }
     if (save_at && (int32_t)(SDL_GetTicks() - save_at) >= 0) { sys.ram_dirty = 1; save_game(); }
@@ -410,7 +449,8 @@ static void main_loop(int frames) {
     uint64_t next = SDL_GetPerformanceCounter();
     for (int done = 0; !quit && (frames < 0 || done < frames); ) {
         events();
-        if (!loaded || paused || setup.step >= 0) { tapped = 0; rumble(0); show(); SDL_Delay(15); next = SDL_GetPerformanceCounter(); continue; }
+        if (loaded && paused) held_buttons();                  /* rewinding works in a pause */
+        if (!loaded || (paused && !rewinding) || setup.step >= 0) { tapped = 0; rumble(0); show(); SDL_Delay(15); next = SDL_GetPerformanceCounter(); continue; }
         int ran = 0;
         if (fast) {                                            /* as fast as it goes, showing 60 a second */
             uint64_t until = SDL_GetPerformanceCounter() + frame;
@@ -437,9 +477,11 @@ static int usage(void) {
         "  --palette NAME    colours of black and white games: gray, green, color\n"
         "keys: arrows, X = A, Z = B, Enter = Start, right Shift or Backspace = Select,\n"
         "  Tab (hold) fast, P pause, M mute, C colours, F11 full screen, F12 screenshot,\n"
+        "  F5 save the state, F8 load it, R (hold) rewind,\n"
         "  F2 controller setup, Ctrl+R restart, Esc quit\n"
         "controller: d-pad or left stick, A/Y = A, B/X = B, Start, Back = Select,\n"
-        "  right shoulder (hold) fast, left shoulder pause\n";
+        "  right shoulder (hold) fast, left shoulder pause, left trigger (hold) rewind,\n"
+        "  press the left stick to save the state, the right one to load it\n";
     fputs(text, stderr);
 #ifdef _WIN32
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "s8", text, NULL);      /* it has no console */
@@ -495,6 +537,7 @@ int main(int argc, char **argv) {
     else fprintf(stderr, "no sound: %s\n", SDL_GetError());
 
     make_colors();
+    if (gb_rewind_init(&history, REWIND_MEMORY)) fprintf(stderr, "no memory to rewind\n");
     sys.screen = screen;
     set_palette(first_palette);
     set_title();
@@ -505,6 +548,7 @@ int main(int argc, char **argv) {
     rumble(0);
     for (int i = 0; i < MAX_PADS; i++) if (pad[i]) { SDL_GameControllerClose(pad[i]); pad[i] = NULL; }
     gb_sys_free(&sys);
+    gb_rewind_free(&history);
     loaded = 0;
     SDL_Quit();
     return r;

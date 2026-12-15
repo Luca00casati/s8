@@ -1,6 +1,7 @@
 // tests/cxx_check.cpp - the public headers compile and link from C++.
 #include "../gbtrack.h"
 #include "../midi.h"
+#include "../gbstate.h"
 #include <stdio.h>      // not <cstdio>: Visual Studio's C++ library refuses older Clangs
 #include <string.h>
 

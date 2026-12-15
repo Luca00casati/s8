@@ -37,6 +37,7 @@ struct GbSys {
     GbApu apu;
     uint8_t *rom;                     /* whole cartridge image (malloc'd) */
     size_t rom_size;
+    uint32_t rom_id;                  /* its hash, once it was needed (gbstate.c) */
     int rom_bank, banks;
     int mbc;                          /* 0 none (or .gbs), 1, 2, 3, 5 */
     int bank_lo, bank_hi, ram_bank;   /* as written to the MBC's registers */
@@ -122,6 +123,9 @@ void gb_sys_run(GbSys *s, int16_t *out, int frames);
 /* Run one video frame, to the end of the picture (or as long, if the LCD is
  * off). Returns the stereo frames of sound it made; at most max are copied. */
 int  gb_sys_run_frame(GbSys *s, int16_t *out, int max);
+/* A pixel of GbSys.screen as 0xRRGGBB: plain, or (lcd) as the Game Boy
+ * Color's screen shows it, less bright and with its colours mixed. */
+uint32_t gb_sys_rgb(uint16_t color, int lcd);
 /* Press and release buttons: the set of GB_KEY_* held from now on. */
 void gb_sys_set_keys(GbSys *s, int keys);
 /* Start the game again, with the cartridge RAM and clock as they are. */

@@ -7,6 +7,7 @@
  */
 #include "../gbtrack.h"
 #include "../gbsys.h"
+#include "../gbstate.h"
 #include "../gbrip.h"
 #include "../vgm.h"
 #include "../inflate.h"
@@ -125,6 +126,17 @@ static void fuzz_rom(int iters) {
             for (int k = 0; k < 3; k++) { gb_sys_set_keys(&sys, (int)(rnd() & 255)); gb_sys_run_frame(&sys, pcm, 100); }
             gb_sys_run(&sys, pcm, 2048);
             gb_sys_save(&sys, save, rnd());
+            size_t sn = gb_state_save(&sys, NULL);             /* a damaged state must not break anything */
+            uint8_t *st = malloc(sn);
+            if (st && gb_state_save(&sys, st) == sn) {
+                for (int k = 0; k < 200; k++) {
+                    size_t at = k % 2 ? 20 + rnd() % (sn - 20) : sn - 1 - rnd() % 2000;
+                    st[at] = k % 3 ? (uint8_t)rnd() : 0xFF;
+                }
+                gb_state_load(&sys, st, sn);
+                for (int k = 0; k < 3; k++) gb_sys_run_frame(&sys, pcm, 100);
+            }
+            free(st);
             gb_sys_restart(&sys);
         }
         gb_sys_free(&sys);

@@ -66,6 +66,7 @@ static uint16_t color_of(const uint8_t *pal, int n) { return (uint16_t)((pal[n *
 
 static void draw(GbSys *s, int to) {
     const uint8_t *io = s->io;
+    if (s->ly >= GB_SCREEN_H) return;
     int lcdc = io[LCDC], color = s->color;
     uint16_t *out = s->screen + s->ly * GB_SCREEN_W;
     int tile_at = -1, attr = 0, lo = 0, hi = 0;                /* the background tile row in use */
@@ -112,6 +113,16 @@ void gb_video_sync(GbSys *s) {
     int x = (int)(s->lcd_clock % GB_LINE_CLOCKS) - 80 - 12 - (s->io[SCX] & 7);
     if (x > GB_SCREEN_W) x = GB_SCREEN_W;
     if (x > s->drawn) draw(s, x);
+}
+
+uint32_t gb_sys_rgb(uint16_t color, int lcd) {
+    uint32_t r = color & 31, g = color >> 5 & 31, b = color >> 10 & 31;
+    if (!lcd) return (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
+    uint32_t R = r * 26 + g * 4 + b * 2, G = g * 24 + b * 8, B = r * 6 + g * 4 + b * 22;
+    if (R > 960) R = 960;
+    if (G > 960) G = 960;
+    if (B > 960) B = 960;
+    return (R >> 2) << 16 | (G >> 2) << 8 | B >> 2;
 }
 
 static void white(GbSys *s) {

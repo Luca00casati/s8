@@ -28,6 +28,7 @@ node_modules/
 tests/gb_test
 # saved games
 *.sav
+*.state
 *.dll
 *.tmp
 # Visual Studio

@@ -39,6 +39,27 @@ function tinyGbs() {
   return b;
 }
 
+// a game: a tone, and a screen that's white; black while A is held; gray once
+// Start was pressed, which it keeps in its battery RAM
+function tinyGame() {
+  const b = Buffer.alloc(0x8000), code = [
+    0x3e, 0x0a, 0xea, 0x00, 0x00,                       // RAM on
+    0x3e, 0x80, 0xe0, 0x26, 0x3e, 0x77, 0xe0, 0x24, 0x3e, 0xff, 0xe0, 0x25,
+    0x3e, 0xf0, 0xe0, 0x12, 0x3e, 0x00, 0xe0, 0x13, 0x3e, 0x87, 0xe0, 0x14 ];
+  const loop = code.length;
+  code.push(
+    0x3e, 0x10, 0xe0, 0x00, 0xf0, 0x00, 0xf0, 0x00, 0x47,           // B = A, B, Select, Start
+    0xfa, 0x00, 0xa0, 0xfe, 0x42, 0x3e, 0x00, 0x20, 0x02, 0x3e, 0x55, 0x4f,
+    0xcb, 0x40, 0x20, 0x02, 0x0e, 0xff, 0x79, 0xe0, 0x47,           // BGP
+    0xcb, 0x58, 0x20, 0x05, 0x3e, 0x42, 0xea, 0x00, 0xa0);
+  code.push(0x18, 256 + loop - (code.length + 2));
+  Buffer.from([0, 0xc3, 0x50, 0x01]).copy(b, 0x100);
+  b.write("TINY GAME", 0x134);
+  b[0x147] = 3; b[0x149] = 2;
+  Buffer.from(code).copy(b, 0x150);
+  return b;
+}
+
 async function main() {
   if (!FIREFOX) throw new Error("Firefox not found: set FIREFOX=path");
   const missing = [];
@@ -115,6 +136,8 @@ async function main() {
     const game = path.join(tmp, "game.gb");
     require("child_process").execFileSync(path.join(__dirname, "../run_tests"), ["--write-rom", game]);
     await choose("game.gb", fs.readFileSync(game));
+    await page.waitForSelector("#music", { visible: true });
+    await page.click("#music");
     check(await page.waitForSelector("#busy", { visible: true }).then(() => true, () => false), "a ROM: the page says it's searching");
     await until("its music is found and plays", s => s.title === "TEST GAME" && s.playing && s.peak > 0.02, 120000);
     check(await page.evaluate(() => $("tracks").length === 4 && $("tracks").options[3].text === "4: Song $04" && $("busy").hidden), "four songs, with the game's numbers");
@@ -124,18 +147,98 @@ async function main() {
     await until("something else plays", s => s.title === "Tiny test" && s.playing);
     const began = Date.now();
     await choose("again.gb", fs.readFileSync(game));
+    await page.waitForSelector("#music", { visible: true });
+    await page.click("#music");
     await until("the same ROM again needs no search", s => s.title === "TEST GAME" && s.playing && s.peak > 0.02, 5000);
     console.log("      " + (Date.now() - began) + " ms");
     check(await page.evaluate(() => $("tracks").length === 4 && $("busy").hidden), "and has its four songs");
     const changed = fs.readFileSync(game);
     changed[0x7000] = 1;                                  // another game, as far as the page knows
     await choose("slow.gb", changed);
+    await page.waitForSelector("#music", { visible: true });
+    await page.click("#music");
     await page.waitForSelector("#busy", { visible: true });
     await choose("tiny.gbs", tinyGbs());
     await until("another file stops a search", s => s.title === "Tiny test" && s.playing);
     check(await page.evaluate(() => $("busy").hidden && ripper === null), "which is gone");
     await choose("junk.gb", Buffer.alloc(40000));
+    await page.waitForSelector("#music", { visible: true });
+    await page.click("#music");
     await until("a ROM without music is an error message", s => /no music found/.test(s.err), 120000);
+
+    // playing a game
+    const screen = async (what, test, ms = 10000) => {     // the middle of the picture: 255 white, 173 gray, 0 black
+      const end = Date.now() + ms;
+      let v;
+      do {
+        v = await page.evaluate(() => ({ c: lcd.getImageData(80, 72, 1, 1).data[0], shown: $("game").checkVisibility(), note: $("gamenote").textContent,
+                                         title: $("gametitle").textContent, playing: state.playing, err: $("err").textContent }));
+        if (test(v)) { check(true, what); return v; }
+        await new Promise(r => setTimeout(r, 30));
+      } while (Date.now() < end);
+      check(false, what + " - last seen " + JSON.stringify(v));
+      return v;
+    };
+    const white = v => v.c === 255, gray = v => v.c === 173, black = v => v.c === 0;
+    const fakePad = p => page.evaluate(p => { navigator.getGamepads = () => p ? [{ connected: true, mapping: p.mapping, axes: p.axes || [0, 0],
+      buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: p.on.includes(i), value: p.on.includes(i) ? 1 : 0 })) }] : []; }, p);
+    await choose("tiny.gb", tinyGame());
+    await screen("a game starts", v => v.shown && v.title === "TINY GAME" && v.playing && white(v));
+    await until("with sound", s => s.peak > 0.02 && !s.shown);
+    await page.keyboard.down("x");
+    await screen("X is A", black);
+    await page.keyboard.up("x");
+    await screen("and is released", white);
+    await page.keyboard.press("x");
+    await fakePad({ mapping: "standard", on: [0] });
+    await screen("a controller works", black);
+    await fakePad({ mapping: "", on: [1] });
+    await new Promise(r => setTimeout(r, 200));
+    await screen("and one that the browser doesn't know", black);
+    await fakePad(null);
+    await screen("released", white);
+    await page.keyboard.press("s");
+    await screen("S saves the state", v => v.note === "State saved.");
+    await page.keyboard.press("Enter");
+    await screen("Start", gray);
+    await new Promise(r => setTimeout(r, 500));
+    await page.keyboard.down("r");
+    await screen("R rewinds to before it", white);
+    await page.keyboard.up("r");
+    await page.keyboard.press("Enter");
+    await screen("Start again", gray);
+    await page.keyboard.press("l");
+    await screen("L loads the state", v => white(v) && v.note === "State loaded.");
+    await page.keyboard.press("p");
+    await screen("P pauses", v => !v.playing);
+    await page.click("#gplay");
+    await screen("the button goes on", v => v.playing);
+    await page.keyboard.press("Enter");                    // the screen has the keys, not the button
+    await screen("and Start works after that click", v => gray(v) && v.playing);
+    await choose("tiny.gbs", tinyGbs());                   // at once: what it saved must not be lost
+    await until("something else", s => s.title === "Tiny test" && s.playing && s.shown);
+    check(await page.evaluate(() => $("game").hidden), "the game is gone");
+    await choose("renamed.gb", tinyGame());
+    await screen("the game has its save", v => v.shown && gray(v));
+    await choose("other.sav", Buffer.alloc(0x2000));
+    await screen("a .sav file replaces it", white);
+    await page.reload();
+    await choose("tiny.gb", tinyGame());
+    await screen("which is kept, too", v => v.shown && v.playing && white(v));
+    await page.click("#loadstate");
+    await screen("and so is the state", v => v.note === "State loaded.");
+    const el = await page.$("#touch span[data-key='16']");
+    await page.evaluate(() => { $("touch").style.display = "flex"; });
+    const box = await el.boundingBox();
+    await page.mouse.move(box.x + 20, box.y + 20); await page.mouse.down();
+    await screen("the touch buttons", black);
+    await page.mouse.up();
+    await screen("released", white);
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
+    await choose("bad.gb", Buffer.alloc(100));
+    await screen("a broken ROM is an error message", v => /not a Game Boy ROM/.test(v.err) && !v.shown);
+    await choose("lost.sav", Buffer.alloc(0x2000));
+    await screen("a .sav without its game, too", v => /open its game first/.test(v.err));
 
     const dropOn = (where, files) => page.evaluate((where, files) => {
       const d = new DataTransfer();

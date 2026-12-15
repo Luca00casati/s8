@@ -625,6 +625,7 @@ int gb_sys_run_frame(GbSys *s, int16_t *out, int max) {
 }
 
 void gb_sys_run(GbSys *s, int16_t *out, int frames) {
+    apu_sync(s);
     while (s->pcm_len < frames) {
         if (s->rip_step) s->rip_step(s);
         else gb_cpu_step(&s->cpu);

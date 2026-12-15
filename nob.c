@@ -30,11 +30,11 @@
 
 
 /* The sound library: no dependencies, not even libm. */
-static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbrip.c", "m3u.c", "speech.c",
+static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbstate.c", "gbrip.c", "m3u.c", "speech.c",
                                  "inflate.c", "vgm.c", "gbtexport.c", "gbtsynth.c" };
-static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h" };
+static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbstate.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h" };
 /* Every object is rebuilt when any of these change (simple and safe). */
-static const char *ALL_HDR[] = { "gbvideo.h", "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
+static const char *ALL_HDR[] = { "gbvideo.h", "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbstate.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
                                  "demo.h", "s8audio.h", "editor.h", "term.h", "msvc.h" };
 /* the terminal layer (programs with audio) and the editor's other files */
 static const char *TERM_SRC[] = { "term.c" };
@@ -273,7 +273,7 @@ static void append_sdl2(Cmd *cmd, const char *flags, bool libs) {
 
 /* the game player, if SDL2 is there; gb_test includes gb.c */
 static bool build_gb(Cmd *cmd, const char *out, const char *src, bool *built) {
-    const char *flags = sdl2(cmd), *extra[] = { LIB, "gb.c" };
+    const char *flags = sdl2(cmd), *extra[] = { LIB, "gb.c", "palettes.h" };
     *built = flags != NULL;
     if (!flags) {
         nob_log(WARNING, "SDL2 not found: ./gb is not built (%s)",
@@ -469,7 +469,7 @@ static bool web(Cmd *cmd) {
     cmd_append(cmd, clang && *clang ? clang : "clang", "--target=wasm32", "-std=c99", "-O2",
                "-Wall", "-Wextra", "-ffp-contract=off", "-ffreestanding", "-nostdlib", "-nostdlibinc",
                "-Iweb/libc", "-Wl,--no-entry", "-Wl,--strip-all", "-Wl,-z,stack-size=1048576", "-o", "web/s8.wasm",
-               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbrip.c",
+               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbstate.c", "gbrip.c",
                "vgm.c", "inflate.c", "gbtsynth.c");
     if (!cmd_run(cmd)) return false;
     return copy_file("examples/first_song.s8", "web/first_song.s8");

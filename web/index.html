@@ -26,7 +26,27 @@
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
   select { font: inherit; padding: 6px; background: var(--bg); color: var(--ink); border: 2px solid var(--ink); border-radius: 6px; }
   #time { margin-left: auto; font-variant-numeric: tabular-nums; }
-  canvas { width: 100%; height: 120px; margin-top: 16px; border-radius: 8px; background: var(--soft); display: block; }
+  #game { margin-top: 24px; }
+  #game:fullscreen { background: #000; color: #e0f8d0; overflow: auto; padding: 12px; }
+  #game:fullscreen #lcd { width: min(100%, calc((100vh - 24px) * 10 / 9)); margin: 0 auto; }
+  #lcd { width: 100%; aspect-ratio: 10 / 9; image-rendering: pixelated; display: block; background: #fff; border-radius: 4px; }
+  #lcd:focus-visible { outline: 3px solid var(--soft); }
+  #gametitle { font-size: 20px; font-weight: bold; margin-bottom: 8px; overflow-wrap: anywhere; }
+  #gamenote { color: var(--mid); margin-top: 8px; min-height: 1.5em; overflow-wrap: anywhere; }
+  #touch { display: none; margin-top: 16px; justify-content: space-between; align-items: center; gap: 10px;
+           touch-action: none; user-select: none; -webkit-user-select: none; }
+  @media (pointer: coarse) { #touch { display: flex; } }
+  #cross { width: 132px; height: 132px; flex: none; background: var(--ink);
+           clip-path: polygon(33% 0, 67% 0, 67% 33%, 100% 33%, 100% 67%, 67% 67%, 67% 100%, 33% 100%, 33% 67%, 0 67%, 0 33%, 33% 33%); }
+  #touch .ab { display: flex; gap: 8px; }
+  #touch .ab span { width: 56px; height: 56px; border-radius: 50%; }
+  #touch .ss { display: flex; flex-direction: column; gap: 12px; font-size: 12px; }
+  #touch .ss span { padding: 8px; border-radius: 12px; }
+  #touch span { background: var(--ink); color: var(--bg); display: flex; align-items: center; justify-content: center; }
+  details { margin-top: 12px; }
+  table { border-collapse: collapse; margin-top: 8px; font-size: 14px; }
+  td, th { text-align: left; padding: 2px 16px 2px 0; vertical-align: top; }
+  #scope { width: 100%; height: 120px; margin-top: 16px; border-radius: 8px; background: var(--soft); display: block; }
   #note { color: var(--mid); margin-top: 8px; min-height: 1.5em; overflow-wrap: anywhere; }
   #busy { margin-top: 12px; }
   #err { color: #b00020; margin-top: 12px; min-height: 1.5em; }
@@ -37,18 +57,57 @@
 <body>
 <main>
   <h1>s8 player</h1>
-  <p class="lead">Game Boy music in the browser: the s8 sound chip emulator, compiled to WebAssembly.</p>
+  <p class="lead">Game Boy music and games in the browser: the s8 emulator, compiled to WebAssembly.</p>
 
   <p id="linked" hidden><button id="playlink"></button></p>
 
   <div id="drop">
-    <p style="margin:0 0 12px">Drop a <b>.s8</b> song, a <b>.gbs</b> file, a <b>.vgm</b>/<b>.vgz</b> log or a game's <b>.gb</b> ROM here</p>
+    <p style="margin:0 0 12px">Drop a <b>.s8</b> song, a <b>.gbs</b> file, a <b>.vgm</b>/<b>.vgz</b> log or a game's <b>.gb</b>/<b>.gbc</b> ROM here</p>
     <label class="btn" for="file">Choose a file</label>
-    <input id="file" type="file" accept=".s8,.gbs,.vgm,.vgz,.gb,.gbc">
+    <input id="file" type="file" accept=".s8,.gbs,.vgm,.vgz,.gb,.gbc,.sav">
     <button class="ghost" id="example">Play the example song</button>
   </div>
   <div id="busy" role="status" hidden></div>
   <div id="err" role="alert"></div>
+
+  <section id="game" aria-label="Game" hidden>
+    <div id="gametitle"></div>
+    <canvas id="lcd" width="160" height="144" tabindex="0" role="img" aria-label="The game's screen"></canvas>
+    <div id="touch">
+      <div id="cross" aria-label="D-pad"></div>
+      <div class="ss"><span data-key="64">SELECT</span><span data-key="128">START</span></div>
+      <div class="ab"><span data-key="32">B</span><span data-key="16">A</span></div>
+    </div>
+    <div class="row">
+      <button id="gplay">Pause</button>
+      <button class="ghost" id="rewind">Rewind (hold)</button>
+      <button class="ghost" id="savestate">Save state</button>
+      <button class="ghost" id="loadstate">Load state</button>
+      <button class="ghost" id="full">Full screen</button>
+    </div>
+    <div class="row">
+      <button class="ghost" id="colors">Colours</button>
+      <button class="ghost" id="restart">Restart</button>
+      <button class="ghost" id="getsav">Download save</button>
+      <button class="ghost" id="music">Find its music</button>
+    </div>
+    <div id="gamenote" role="status"></div>
+    <details>
+      <summary>Keys and controllers</summary>
+      <table>
+        <tr><th></th><th>Keyboard</th><th>Controller</th></tr>
+        <tr><td>D-pad</td><td>arrows</td><td>d-pad, left stick</td></tr>
+        <tr><td>A, B</td><td>X, Z</td><td>A or Y, B or X</td></tr>
+        <tr><td>Start</td><td>Enter</td><td>Start</td></tr>
+        <tr><td>Select</td><td>right Shift, Backspace</td><td>Back</td></tr>
+        <tr><td>Rewind (hold)</td><td>R</td><td>left trigger</td></tr>
+        <tr><td>Fast (hold)</td><td>F</td><td>right shoulder</td></tr>
+        <tr><td>Pause</td><td>P</td><td>left shoulder</td></tr>
+        <tr><td>Save, load state</td><td>S, L</td><td>press left, right stick</td></tr>
+      </table>
+      <p>What the game saves stays in this browser. "Download save" gives a .sav file for other emulators; open one while the game runs to use it.</p>
+    </details>
+  </section>
 
   <section id="now" aria-live="polite">
     <div id="title"></div>
@@ -59,13 +118,14 @@
       <select id="tracks" aria-label="Track"></select>
       <button class="ghost" id="next" aria-label="Next track">&rsaquo;</button>
       <button class="ghost" id="share">Copy link</button>
+      <button class="ghost" id="playgame" hidden>Play the game</button>
       <span id="time">0:00</span>
     </div>
     <div id="note" role="status"></div>
     <canvas id="scope" width="1200" height="240" aria-hidden="true"></canvas>
   </section>
 
-  <footer>Files stay in your browser: nothing is uploaded. The songs found in a ROM are remembered here, not the ROM. A link made from your .s8 song has the whole song in it.
+  <footer>Files stay in your browser: nothing is uploaded. The songs found in a ROM, saved games and save states are remembered here, not the ROM. A link made from your .s8 song has the whole song in it.
     Source and the full tracker: <a href="https://github.com/Luca00casati/s8">github.com/Luca00casati/s8</a>.</footer>
 </main>
 <script>
@@ -98,8 +158,15 @@ async function start() {                            /* on the first click (brows
     node.onprocessorerror = () => { const e = new Error("the audio worklet stopped"); failed(e); showError(e); };
     node.port.onmessage = ({ data: m }) => {
       if (m.ready) ready();
-      if (m.error && source && source.key) kept("readwrite", s => s.delete(source.key));   /* next time, search again */
-      if (m.error) { failed(new Error(m.error)); showError(m.error); $("now").style.display = "none"; }
+      if (m.error && source && source.ripped) kept("songs", "readwrite", s => s.delete(source.key));   /* next time, search again */
+      if (m.error && source) source.playing = false;
+      if (m.error) { failed(new Error(m.error)); showError(m.error); view(null); }
+      if (m.picture) showPicture(m.picture);
+      if (m.game) showGame(m.game);
+      if (m.sav) kept("saves", "readwrite", s => s.put(m.sav, m.key)).then(ok => { if (!ok) note("This browser can't keep the saved game: use \"Download save\"."); });
+      if (m.saved) kept("states", "readwrite", s => s.put(m.saved, m.key)).then(ok => note(ok ? "State saved." : "This browser can't keep the state."));
+      if (m.flushed && flushed) flushed();
+      if (m.note) note(m.note);
       if (m.opened) showSong(m.opened);
       if (m.state) showState(m.state);
     };
@@ -111,6 +178,11 @@ function audio() {
   if (!starting) starting = start().catch(err => { starting = null; throw err; });
   else if (ctx) ctx.resume();
   return starting;
+}
+
+function view(which) {
+  $("now").style.display = which === "now" ? "block" : "none";
+  $("game").hidden = which !== "game";
 }
 
 function showError(err) { $("err").textContent = String(err && err.message || err); }
@@ -125,14 +197,14 @@ function showSong(song) {
   for (let i = 0; i < tracks; i++) sel.add(new Option(song.names[i] ? (i + 1) + ": " + song.names[i] : tracks > 1 ? "Track " + (i + 1) + " of " + tracks : "Track 1", i));
   sel.value = song.track;                           /* a .gbs names its first track */
   for (const id of ["prev", "next", "tracks"]) $(id).disabled = tracks < 2;
-  $("now").style.display = "block";
+  view("now");
 }
 
 function showState(s) {
   if (s.track !== state.track) $("tracks").value = s.track;
   state = s;
   const label = s.playing ? "Pause" : "Play", sec = Math.floor(s.frames / ctx.sampleRate);
-  if ($("play").textContent !== label) { $("play").textContent = label; $("play").setAttribute("aria-label", label); }
+  if ($("play").textContent !== label) { $("play").textContent = $("gplay").textContent = label; $("play").setAttribute("aria-label", label); }
   $("time").textContent = Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
 }
 
@@ -160,18 +232,22 @@ async function rip(bytes, name) {
   } finally { if (ripper === me) stopRip(); }
 }
 
-/* what was found is kept in this browser (IndexedDB), by the ROM's hash, so a
-   game is searched once. Without storage (private window) it searches again. */
-function kept(mode, run) {
+/* kept in this browser (IndexedDB), by the ROM's hash: the songs found, so that a
+   game is searched once; what games save; a save state for each. null: no storage
+   (private window) or an error. */
+const STORES = ["songs", "saves", "states"];
+function kept(store, mode, run) {
   return new Promise(done => {
     const fail = () => done(null);
     try {
-      const open = indexedDB.open("s8", 1);
-      open.onupgradeneeded = () => open.result.createObjectStore("songs");
+      const open = indexedDB.open("s8", 2);
+      open.onupgradeneeded = () => {
+        for (const s of STORES) if (!open.result.objectStoreNames.contains(s)) open.result.createObjectStore(s);
+      };
       open.onerror = open.onblocked = fail;
       open.onsuccess = () => {
         try {
-          const t = open.result.transaction("songs", mode), r = run(t.objectStore("songs"));
+          const t = open.result.transaction(store, mode), r = run(t.objectStore(store));
           t.oncomplete = () => { open.result.close(); done(r.result); };
           t.onerror = t.onabort = () => { open.result.close(); done(null); };
         } catch (err) { open.result.close(); fail(); }
@@ -179,18 +255,24 @@ function kept(mode, run) {
     } catch (err) { fail(); }
   });
 }
-async function songsOf(bytes, name) {
+async function keyOf(bytes) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const key = Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
-  const old = await kept("readonly", s => s.get(key));
-  if (old) return { text: old, key };
+  return Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
+}
+async function songsOf(bytes, name, key) {
+  const old = await kept("songs", "readonly", s => s.get(key));
+  if (old) return old;
   const text = await rip(bytes, name);
-  await kept("readwrite", s => s.put(text, key));
-  return { text, key };
+  await kept("songs", "readwrite", s => s.put(text, key));
+  return text;
 }
 
+/* the running game's save, if it just wrote one, is on its way to the storage */
+let flushed = null;
+function flush() { return new Promise(done => { flushed = done; node.port.postMessage({ flush: true }); }); }
+
 let loads = 0;                                      /* a newer file wins over a slow one */
-async function load(getBytes, name, url, track) {
+async function load(getBytes, name, url, track, music) {
   const mine = ++loads;
   stopRip();
   $("err").textContent = $("note").textContent = "";
@@ -198,11 +280,21 @@ async function load(getBytes, name, url, track) {
     await audio();
     const bytes = new Uint8Array(await getBytes());
     if (mine !== loads) return;
-    const found = /\.gbc?$/i.test(name) ? await songsOf(bytes, name) : null;
+    if (/\.sav$/i.test(name)) {                      /* for the game being played */
+      if (!source || !source.playing) throw new Error(name + ": open its game first");
+      node.port.postMessage({ game: source.bytes, name: source.name, key: source.key, sav: bytes, imported: true });
+      return;
+    }
+    const rom = /\.gbc?$/i.test(name), key = rom ? await keyOf(bytes) : null;
+    const play = rom && !music && !(track >= 0);      /* a game's ROM is played, or its music is */
+    const text = rom && !play ? await songsOf(bytes, name, key) : null;
+    if (play) await flush();                          /* the same game again: its save first */
+    const sav = play ? await kept("saves", "readonly", s => s.get(key)) : null;
     if (mine !== loads) return;
-    source = { name, bytes, url, key: found && found.key };
+    source = { name, bytes, url, key, playing: play, ripped: !!text };
     $("share").hidden = !url && !/\.s8$/i.test(name);
-    node.port.postMessage({ open: bytes, name, rip: found && found.text });
+    $("playgame").hidden = !rom;
+    node.port.postMessage(play ? { game: bytes, name, key, sav } : { open: bytes, name, rip: text });
     if (track > 0) node.port.postMessage({ track });
     $("linked").hidden = true;
     history.replaceState(null, "", location.pathname);     /* the address was for another song */
@@ -257,7 +349,7 @@ function readLink() {                               /* sound needs a click: offe
     if (gh) url = new URL("https://raw.githubusercontent.com/" + gh[1] + "/" + gh[2]);   /* the page about a file -> the file */
     name = url.pathname.split("/").pop() || url.hostname;
     try { name = decodeURIComponent(name); } catch (err) { /* keep it as it is */ }
-    play = () => load(() => download(url.href), name, song, Number(q.get("track")) - 1);
+    play = () => load(() => download(url.href), name, song, q.has("track") ? Number(q.get("track")) - 1 : undefined);
   } else return;
   $("playlink").textContent = "Play " + name;
   $("playlink").onclick = play;
@@ -269,7 +361,7 @@ async function share() {
     const link = new URL(location.pathname, location.href);
     if (source.url) {
       link.searchParams.set("song", source.url);
-      if (tracks > 1) link.searchParams.set("track", state.track + 1);
+      if (tracks > 1 || source.ripped) link.searchParams.set("track", state.track + 1);
     } else link.hash = new URLSearchParams({ name: source.name, data: await pack(source.bytes) });
     if (link.href.length > LINK_MAX)
       throw new Error("this song is too big for a link (drum samples?). Put the file on the web and use ?song=ADDRESS");
@@ -290,6 +382,139 @@ $("play").onclick = () => { ctx.resume(); node.port.postMessage({ playing: !stat
 $("prev").onclick = () => go(state.track - 1);
 $("next").onclick = () => go(state.track + 1);
 $("tracks").onchange = e => go(Number(e.target.value));
+
+/* ---- a game: worklet.js runs it, sends its picture and gets the buttons ---- */
+const lcd = $("lcd").getContext("2d");
+const tell = m => { if (node && source && source.playing) node.port.postMessage(m); };
+let notes = 0;
+const waiting = [];                                 /* pictures to show */
+function note(text) {
+  const n = ++notes;
+  $("gamenote").textContent = text;
+  setTimeout(() => { if (n === notes) $("gamenote").textContent = ""; }, 4000);
+}
+/* the sound runs in bursts, so two pictures can come at once: one for each refresh */
+function showPicture(buffer) {
+  waiting.push(buffer);
+  if (waiting.length > 3) { const b = waiting.shift(); node.port.postMessage({ used: b }, [b]); }
+  if (waiting.length === 1) requestAnimationFrame(draw);
+}
+function draw() {
+  const b = waiting.shift();
+  lcd.putImageData(new ImageData(new Uint8ClampedArray(b), 160, 144), 0, 0);
+  node.port.postMessage({ used: b }, [b]);
+  if (waiting.length) requestAnimationFrame(draw);
+}
+function showGame(g) {
+  $("gametitle").textContent = g.title || g.name;
+  view("game");
+  $("lcd").focus({ preventScroll: true });
+  $("game").scrollIntoView({ block: "nearest" });
+  sent = {};
+  if (g.note) note(g.note);
+}
+
+/* buttons, from the keyboard, controllers and the touch buttons */
+const KEYS = { ArrowRight: 1, ArrowLeft: 2, ArrowUp: 4, ArrowDown: 8, KeyX: 16, KeyZ: 32, ShiftRight: 64, Backspace: 64, Enter: 128, NumpadEnter: 128 };
+const down = new Set(), touches = new Map();
+let sent = {}, padWas = {}, rewindHeld = false;
+function gamepads() {
+  const r = { keys: 0 };
+  for (const p of navigator.getGamepads ? navigator.getGamepads() : []) {
+    if (!p || !p.connected) continue;
+    const on = i => !!p.buttons[i] && (p.buttons[i].pressed || p.buttons[i].value > 0.4);
+    /* a pad the browser doesn't know (USB NES pads): guessed, like ./gb */
+    const map = p.mapping === "standard" ? { 0: 16, 1: 32, 2: 32, 3: 16, 8: 64, 9: 128, 12: 4, 13: 8, 14: 2, 15: 1 }
+                                         : { 0: 32, 1: 16, 2: 32, 3: 16, 8: 64, 9: 128 };
+    for (const i in map) if (on(i)) r.keys |= map[i];
+    const x = p.axes[0] || 0, y = p.axes[1] || 0;
+    r.keys |= (x > 0.4 ? 1 : x < -0.4 ? 2 : 0) | (y > 0.4 ? 8 : y < -0.4 ? 4 : 0);
+    if (p.mapping === "standard") { r.pause |= on(4); r.fast |= on(5); r.rewind |= on(6); r.save |= on(10); r.load |= on(11); }
+  }
+  return r;
+}
+function buttons() {                                /* tell the game what changed */
+  const pad = gamepads(), now = { keys: pad.keys, fast: !!pad.fast || down.has("KeyF"), rewind: !!pad.rewind || down.has("KeyR") || rewindHeld };
+  for (const k of down) now.keys |= KEYS[k] || 0;
+  for (const k of touches.values()) now.keys |= k;
+  if ((now.keys & 3) === 3) now.keys &= ~3;         /* a real cross can't do these */
+  if ((now.keys & 12) === 12) now.keys &= ~12;
+  for (const k in now) if (now[k] !== (sent[k] || 0)) tell({ [k]: now[k] });
+  sent = now;
+  if (pad.pause && !padWas.pause) pause();
+  if (pad.save && !padWas.save) tell({ saveState: true });
+  if (pad.load && !padWas.load) loadState();
+  padWas = pad;
+}
+const inGame = () => source && source.playing && !$("game").hidden;
+(function poll() { if (inGame()) buttons(); requestAnimationFrame(poll); })();
+
+function pause() { ctx.resume(); tell({ playing: !state.playing }); }
+async function loadState() {
+  const s = source, saved = await kept("states", "readonly", t => t.get(s.key));
+  if (s !== source) return;
+  if (saved) tell({ loadState: saved }); else note("No saved state of this game.");
+}
+window.addEventListener("keydown", e => {
+  if (!inGame() || e.ctrlKey || e.metaKey || e.altKey) return;
+  const at = e.target.closest ? e.target.closest("button, select, summary, a, input") : null;
+  if (at && /Enter$|^Space$/.test(e.code)) return;       /* that presses the button on the page */
+  const act = { KeyP: pause, KeyC: () => tell({ colors: true }), KeyS: () => tell({ saveState: true }), KeyL: loadState }[e.code];
+  if (!KEYS[e.code] && e.code !== "KeyF" && e.code !== "KeyR" && !act) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (act) act(); else { down.add(e.code); buttons(); }
+});
+window.addEventListener("keyup", e => { if (down.delete(e.code) && inGame()) buttons(); });
+window.addEventListener("blur", () => { down.clear(); touches.clear(); rewindHeld = false; });
+
+const cross = $("cross");
+function touch(e) {
+  const b = e.target.closest("[data-key]");
+  if (e.type === "pointerdown") {
+    if (!b && e.target !== cross) return;
+    if (b) { touches.set(e.pointerId, Number(b.dataset.key)); buttons(); return; }
+    cross.setPointerCapture(e.pointerId);
+  } else if (e.target !== cross || !touches.has(e.pointerId)) return;
+  const r = cross.getBoundingClientRect(), x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5;
+  touches.set(e.pointerId, (x > 0.15 ? 1 : x < -0.15 ? 2 : 0) | (y > 0.15 ? 8 : y < -0.15 ? 4 : 0));
+  buttons();
+}
+$("touch").onpointerdown = $("touch").onpointermove = touch;
+window.addEventListener("pointerup", e => { rewindHeld = false; touches.delete(e.pointerId); });
+window.addEventListener("pointercancel", e => { rewindHeld = false; touches.delete(e.pointerId); });
+$("touch").oncontextmenu = $("rewind").oncontextmenu = e => e.preventDefault();
+
+/* after a click the keys go to the game again */
+for (const [id, run] of Object.entries({
+  gplay: pause, savestate: () => tell({ saveState: true }), loadstate: loadState,
+  colors: () => tell({ colors: true }), restart: () => tell({ restart: true }),
+  full: () => document.fullscreenElement ? document.exitFullscreen() : $("game").requestFullscreen().catch(() => note("No full screen here.")),
+  getsav: async () => {
+    const s = source;
+    await flush();
+    const save = await kept("saves", "readonly", t => t.get(s.key));
+    if (!save) { note("This game hasn't saved anything."); return; }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([save]));
+    a.download = s.name.replace(/\.gbc?$/i, "") + ".sav";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  } })) $(id).onclick = e => { run(); if (e.detail) $("lcd").focus({ preventScroll: true }); };
+$("rewind").onpointerdown = () => { rewindHeld = true; };
+$("rewind").onkeydown = e => { if (e.code === "Space") rewindHeld = true; };
+$("rewind").onkeyup = () => { rewindHeld = false; };
+$("music").onclick = () => load(() => source.bytes, source.name, source.url, undefined, true);
+$("playgame").onclick = () => load(() => source.bytes, source.name, source.url);
+
+/* a game nobody sees is paused, and its save is written */
+let hidden = false;
+document.addEventListener("visibilitychange", () => {
+  if (!inGame()) return;
+  if (document.hidden) { hidden = state.playing; tell({ playing: false }); }
+  else if (hidden) { hidden = false; tell({ playing: true }); }
+});
+
 const drop = $("drop");
 /* the whole page takes drops: outside the box the browser would try to open the file itself */
 window.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };

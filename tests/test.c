@@ -10,6 +10,7 @@
 #include "../midi.h"
 #include "../gbsys.h"
 #include "../gbrip.h"
+#include "../gbstate.h"
 #include "../m3u.h"
 #include "../inflate.h"
 #include "../vgm.h"
@@ -1207,6 +1208,87 @@ static void test_saves(void) {
     gb_sys_free(&vsys);
 }
 
+/* ---------------- save states and rewinding ---------------- */
+static uint32_t play_hash(GbSys *s, int frames) {              /* picture and sound of the next frames */
+    static int16_t snd[4096 * 2];
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < frames; i++) {
+        gb_sys_set_keys(s, i % 7 == 3 ? GB_KEY_START : 0);
+        int n = gb_sys_run_frame(s, snd, 4096);
+        h = (h ^ (uint32_t)n) * 16777619u;
+        for (int k = 0; k < 2 * n; k++) h = (h ^ (uint16_t)snd[k]) * 16777619u;
+        for (int k = 0; k < GB_SCREEN_W * GB_SCREEN_H; k++) h = (h ^ s->screen[k]) * 16777619u;
+    }
+    return h;
+}
+
+static void test_states(void) {
+    static GbSys g, h;
+    static uint16_t sg[GB_SCREEN_W * GB_SCREEN_H], sh[GB_SCREEN_W * GB_SCREEN_H];
+    for (int cgb = -1; cgb < 2; cgb += 2) {
+        make_rip_rom(rip_rom);
+        if (cgb > 0) rip_rom[0x143] = 0x80;
+        g.screen = sg; h.screen = sh;
+        gb_sys_set_cgb(&g, cgb);
+        CHECK(!gb_sys_load_rom(&g, rip_rom, sizeof rip_rom, RATE) && !gb_sys_load_rom(&h, rip_rom, sizeof rip_rom, RATE), "loads");
+        play_hash(&g, 120);
+        for (int i = 0; i < 4321; i++) gb_cpu_step(&g.cpu);    /* in the middle of something */
+        size_t n = gb_state_save(&g, NULL);
+        uint8_t *a = malloc(n), *b = malloc(n);
+        CHECK(a && b && gb_state_save(&g, a) == n, "state of %d bytes", (int)n);
+        play_hash(&g, 1);                                      /* (the rest of this picture was drawn before) */
+        uint32_t want = play_hash(&g, 60);
+        CHECK(gb_state_load(&h, a, n) == 0 && h.cgb == (cgb > 0), "loads into a fresh machine");
+        gb_state_save(&h, b);
+        CHECK(!memcmp(a, b, n), "and saves the same bytes");
+        play_hash(&h, 1);
+        CHECK(play_hash(&h, 60) == want, "which goes on exactly the same");
+        CHECK(gb_state_load(&g, a, n) == 0, "back in the first");
+        play_hash(&g, 1);
+        CHECK(play_hash(&g, 60) == want, "the same there");
+        CHECK(gb_state_load(&g, a, n - 1) == -1 && gb_state_load(&g, a, 3) == -1, "a cut-off state");
+        a[12] ^= 1; CHECK(gb_state_load(&g, a, n) == -2, "another game's"); a[12] ^= 1;
+        a[7]++; CHECK(gb_state_load(&g, a, n) == -1, "another version's"); a[7]--;
+
+        /* rewinding: every state comes back, newest first */
+        GbRewind r;
+        CHECK(!gb_rewind_init(&r, 1 << 20), "rewind memory");
+        static uint64_t at[100];
+        uint32_t sums[100];
+        for (int i = 0; i < 100; i++) {
+            play_hash(&g, 2);
+            gb_rewind_push(&r, &g);
+            at[i] = g.real_clock;
+            gb_state_save(&g, b);
+            sums[i] = 0;
+            for (size_t k = 0; k < n; k++) sums[i] = sums[i] * 31 + b[k];
+        }
+        int same = 0, ret = 1;
+        for (int i = 99; i >= 0; i--) {
+            ret = gb_rewind_pop(&r, &g);
+            uint32_t sum = 0;
+            gb_state_save(&g, b);
+            for (size_t k = 0; k < n; k++) sum = sum * 31 + b[k];
+            same += g.real_clock == at[i] && sum == sums[i];
+            play_hash(&g, 1);                                  /* shown while rewinding */
+        }
+        CHECK(same == 100 && ret == 0, "rewound through %d of 100 states", same);
+        CHECK(gb_rewind_pop(&r, &g) == 0 && g.real_clock == at[0], "and stays at the first");
+        gb_rewind_free(&r);
+        gb_rewind_init(&r, 20000);                             /* little memory: only the newest are kept */
+        for (int i = 0; i < 400; i++) { play_hash(&g, 1); gb_rewind_push(&r, &g); at[i % 100] = g.real_clock; }
+        int back = 1;
+        CHECK(gb_rewind_pop(&r, &g) == 1 && g.real_clock == at[99], "the newest with little memory");
+        while (gb_rewind_pop(&r, &g) == 1) back++;
+        CHECK(back > 3 && back < 399 && g.real_clock, "%d of 400 kept", back);
+        gb_rewind_free(&r);
+        free(a); free(b);
+    }
+    gb_sys_free(&g); gb_sys_free(&h);
+    gb_sys_load_gbs(&g, (const uint8_t *)"", 0, RATE);
+    CHECK(gb_state_save(&g, NULL) == 0, "no state without a game");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--example-hash")) return example_hash();
     if (argc > 2 && !strcmp(argv[1], "--write-rom")) {      /* the made-up game, for the browser test */
@@ -1219,7 +1301,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example(); test_cartridges(); test_video(); test_color(); test_saves(); test_rip();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example(); test_cartridges(); test_video(); test_color(); test_saves(); test_states(); test_rip();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";

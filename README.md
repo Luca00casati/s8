@@ -205,8 +205,16 @@ libm. Editing a synth overwrites its 16 waves.
 
 The player also runs in a web page: `.s8` songs, `.gbs` files (with track
 selection; a track that loops forever ends after its music has repeated once),
-`.vgm`/`.vgz` logs and game ROMs (`.gb`), dropped onto the page or
-picked from disk. Files never leave the browser. The music in a ROM is searched
+`.vgm`/`.vgz` logs and game ROMs (`.gb`, `.gbc`), dropped onto the page or
+picked from disk. Files never leave the browser.
+
+A ROM is played as a game, with the keyboard, a controller or buttons on a
+touch screen; "Keys and controllers" on the page lists them (F is fast, R
+rewinds, S and L save and load the state). What the game saves and one save
+state are kept in the browser. "Download save" gives the usual `.sav` file, and
+opening a `.sav` while its game runs uses it. A game in a hidden tab is paused.
+
+"Find its music" plays the game's music instead. It is searched
 for in the background (`web/rip.js`, a worker), in a minute or so, and
 remembered by the browser for the next time; effects are left out.
 
@@ -370,6 +378,8 @@ searched too, but that hasn't found music yet (tried on one homebrew game). No R
 | D-pad | arrows | d-pad or left stick |
 | A, B | X, Z | A or Y, B or X |
 | Start, Select | Enter, right Shift or Backspace | Start, Back |
+| Rewind (hold) | R | left trigger |
+| Save, load the state | F5, F8 | press the left, right stick |
 | Fast (hold) | Tab | right shoulder |
 | Pause | P | left shoulder |
 | Colours | C | |
@@ -391,6 +401,12 @@ clock of games like Pokemon Gold. Black and white games have three palettes
 (`--palette gray`, `green` or `color`); for colour games, C switches between
 colours like the real LCD's and plain ones.
 
+A save state (`game.state`, one for each game) is the whole machine at one
+moment, so you can go on from anywhere. Rewinding goes back through about the
+last half hour, at double speed, and also undoes a restart or a state loaded by
+mistake. Loading a state or rewinding also brings back the game's own save as
+it was then.
+
 Supported: cartridges without a mapper and with MBC1, MBC2, MBC3 (with clock)
 and MBC5; Game Boy Color double speed, memory banks, palettes and DMA. Not
 supported: the link cable, infrared, Super Game Boy borders, and rare
@@ -398,7 +414,8 @@ cartridges (camera, MBC6, MBC7, HuC1, HuC3, MMM01). No ROMs are included: use
 your own.
 
 In the library, point `GbSys.screen` at 160 x 144 pixels and call
-`gb_sys_run_frame()` and `gb_sys_set_keys()` (`gbsys.h`).
+`gb_sys_run_frame()` and `gb_sys_set_keys()` (`gbsys.h`). `gbstate.h` has save
+states and rewinding; states are the same bytes on every system.
 
 ## MIDI
 
