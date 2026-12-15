@@ -51,6 +51,8 @@ typedef struct {
     /* .gbs */
     int is_gbs;
     GbsInfo gbs;
+    uint8_t *seen;                    /* a bit per ROM byte read by this track */
+    uint64_t new_at;                  /* real_clock of the last first-time read */
 } GbSys;
 
 /* Load a cartridge ROM (e.g. a test ROM) and reset. Returns 0 or -1. */
@@ -59,6 +61,10 @@ int  gb_sys_load_rom(GbSys *s, const uint8_t *data, size_t size, int sample_rate
 int  gb_sys_load_gbs(GbSys *s, const uint8_t *data, size_t size, int sample_rate);
 /* .gbs: restart with another track (0-based). */
 void gb_sys_start_track(GbSys *s, int track);
+/* .gbs: has the track gone round its loop? True once it has read no new ROM
+ * byte (no new song data) for as long as it took to see all of it, and for at
+ * least 10 seconds: about twice through the music. */
+int  gb_sys_looped(const GbSys *s);
 /* Run as a Game Boy Color (CGB sound, KEY1 double speed). Kept across
  * resets and track changes. .gbs files that ask for double speed (TAC
  * bit 7) always run as a CGB, in double speed. */

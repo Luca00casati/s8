@@ -5,13 +5,17 @@
 // and it answers with {ready}, {opened}, {error} and, about 20 times a
 // second, {state: {playing, track, frames}}.
 "use strict";
-const LENGTH = 150, FADE = 8, QUIET = 3;    // GBS: 2:30 per track, 8 s fade, 3 s of silence ends one
+// A .gbs track has no length: most loop forever. One ends when it has gone
+// round its loop (or after LENGTH, whatever it does) with a fade, or after
+// QUIET seconds of silence.
+const LENGTH = 300, FADE = 8, QUIET = 3;
 
 class S8Player extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.kind = this.tracks = this.track = this.frames = this.unsent = 0;
     this.playing = false;
+    this.fadeAt = LENGTH;
     this.port.onmessage = e => {
       try { this.command(e.data); }
       catch (err) { this.fail(err); }
@@ -49,7 +53,7 @@ class S8Player extends AudioWorkletProcessor {
     new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes);
     const n = w.s8_open(bytes.length, sampleRate);
     if (n < 0) throw new Error(name + ": " + this.str(w.s8_error()));
-    this.kind = w.s8_kind(); this.tracks = n; this.frames = 0;
+    this.kind = w.s8_kind(); this.tracks = n; this.frames = 0; this.fadeAt = LENGTH;
     this.track = w.s8_current();            // a .gbs names its first track
     this.playing = true;
     this.port.postMessage({ opened: { name, tracks: n, track: this.track, info: [0, 1, 2].map(i => this.str(w.s8_info(i))) } });
@@ -59,7 +63,7 @@ class S8Player extends AudioWorkletProcessor {
   go(t) {
     if (t < 0 || t >= this.tracks) return;
     this.wasm.s8_track(t);
-    this.track = t; this.frames = 0; this.playing = true;
+    this.track = t; this.frames = 0; this.fadeAt = LENGTH; this.playing = true;
     this.report();
   }
 
@@ -79,11 +83,12 @@ class S8Player extends AudioWorkletProcessor {
     const w = this.wasm, n = L.length, t = this.frames / sampleRate;
     const ptr = w.s8_render(n);
     const pcm = new Int16Array(w.memory.buffer, ptr, 2 * n);
-    const vol = (this.kind === 2 && t > LENGTH ? Math.max(0, 1 - (t - LENGTH) / FADE) : 1) / 32768;
+    if (this.kind === 2 && t < this.fadeAt && w.s8_looped()) this.fadeAt = t;
+    const vol = (this.kind === 2 && t > this.fadeAt ? Math.max(0, 1 - (t - this.fadeAt) / FADE) : 1) / 32768;
     for (let i = 0; i < n; i++) { L[i] = pcm[2 * i] * vol; R[i] = pcm[2 * i + 1] * vol; }
     this.frames += n;
     this.unsent += n;
-    if (this.kind === 2 && (t > LENGTH + FADE || (t > 1 && w.s8_quiet_ms() > QUIET * 1000)))
+    if (this.kind === 2 && (t > this.fadeAt + FADE || (t > 1 && w.s8_quiet_ms() > QUIET * 1000)))
       this.go(this.track + 1 < this.tracks ? this.track + 1 : 0);
     else if (this.kind === 3 && w.s8_ended()) { this.playing = false; this.report(); }
     else if (this.unsent > sampleRate / 20) this.report();

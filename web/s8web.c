@@ -90,6 +90,7 @@ EXPORT(s8_render) int16_t *s8_render(int frames) {
 EXPORT(s8_kind) int s8_kind(void) { return kind; }                 /* 1 song, 2 gbs, 3 vgm */
 EXPORT(s8_current) int s8_current(void) { return kind == K_GBS ? track : 0; }
 EXPORT(s8_ended) int s8_ended(void) { return kind == K_VGM && vgm.ended; }
+EXPORT(s8_looped) int s8_looped(void) { return kind == K_GBS && gb_sys_looped(&sys); }
 EXPORT(s8_quiet_ms) int s8_quiet_ms(void) { return (int)(quiet * 1000 / rate); }
 EXPORT(s8_error) const char *s8_error(void) { return err; }
 /* 0 title, 1 author, 2 copyright / game */

@@ -109,6 +109,21 @@ async function main() {
     await page.select("#tracks", "0");
     await until("the track list works", s => s.track === 0 && s.peak > 0.02);
 
+    await until("a tune that loops ends and goes on to the next", s => s.track === 1, 30000);
+
+    const dropOn = (where, files) => page.evaluate((where, files) => {
+      const d = new DataTransfer();
+      for (const [name, text] of files) d.items.add(new File([text], name));
+      const e = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: d });
+      document.querySelector(where).dispatchEvent(e);
+      return e.defaultPrevented;
+    }, where, files);
+    const example = fs.readFileSync(path.join(WEB, "first_song.s8"), "latin1");
+    check(await dropOn("footer", [["dropped.s8", example]]), "a file dropped outside the box isn't left to the browser");
+    await until("it plays", s => s.title === "dropped.s8" && s.frames > 0);
+    await dropOn("body", []);
+    await until("a drop without a file says so", s => /Choose a file/.test(s.err));
+
     await choose("broken.s8", Buffer.from("this is not a song\n"));
     await until("a broken file is an error message", s => s.err.startsWith("broken.s8: ") && !s.playing && !s.shown);
     await page.click("#example");

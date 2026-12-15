@@ -113,8 +113,22 @@ static void io_write(GbSys *s, uint16_t a, uint8_t v) {
     s->io[r] = v;
 }
 
+/* a .gbs track reads ROM: remember when it last saw something new */
+static void note_read(GbSys *s, uint16_t a) {
+    size_t off = a < 0x4000 ? a : (size_t)s->rom_bank * 0x4000 + (a - 0x4000);
+    if (off >= s->rom_size) return;
+    uint8_t bit = (uint8_t)(1 << (off & 7));
+    if (!(s->seen[off >> 3] & bit)) { s->seen[off >> 3] |= bit; s->new_at = s->real_clock; }
+}
+
+int gb_sys_looped(const GbSys *s) {
+    uint64_t least = 10ull * GB_CPU_HZ;
+    return s->is_gbs && s->seen && s->real_clock - s->new_at > (s->new_at > least ? s->new_at : least);
+}
+
 static uint8_t bus_read(void *user, uint16_t a) {
     GbSys *s = user;
+    if (a < 0x8000 && s->seen) note_read(s, a);
     if (a < 0x4000) return a < s->rom_size ? s->rom[a] : 0xFF;
     if (a < 0x8000) {
         size_t off = (size_t)s->rom_bank * 0x4000 + (a - 0x4000);
@@ -163,7 +177,9 @@ static void reset(GbSys *s, int sample_rate) {
     int16_t *pcm = s->pcm;
     int cap = s->pcm_cap, is_gbs = s->is_gbs, cgb_pref = s->cgb_pref;
     GbsInfo info = s->gbs;
+    uint8_t *seen = s->seen;
     memset(s, 0, sizeof *s);
+    s->seen = seen;
     s->rom = rom; s->rom_size = size; s->pcm = pcm; s->pcm_cap = cap;
     s->is_gbs = is_gbs; s->gbs = info; s->cgb_pref = cgb_pref;
     s->banks = (int)((size + 0x3FFF) / 0x4000);
@@ -184,7 +200,8 @@ int gb_sys_load_rom(GbSys *s, const uint8_t *data, size_t size, int sample_rate)
     uint8_t *rom = malloc(size);
     if (!rom) return -1;
     memcpy(rom, data, size);
-    free(s->rom);
+    free(s->rom); free(s->seen);
+    s->seen = NULL;
     s->rom = rom; s->rom_size = size; s->is_gbs = 0;
     reset(s, sample_rate);
     return 0;
@@ -227,7 +244,8 @@ int gb_sys_load_gbs(GbSys *s, const uint8_t *data, size_t size, int sample_rate)
     p[9] = 0x76;                                                      /* loop: HALT   */
     p[10] = 0x18; p[11] = 0xFD;                                       /* JR loop      */
 
-    free(s->rom);
+    free(s->rom); free(s->seen);
+    s->seen = calloc(1, total / 8);                           /* optional: NULL = never "looped" */
     s->rom = rom; s->rom_size = total;
     s->is_gbs = 1; s->gbs = g;
     s->sample_rate = sample_rate;
@@ -239,6 +257,7 @@ void gb_sys_start_track(GbSys *s, int track) {
     if (!s->is_gbs) return;
     int rate = s->sample_rate ? s->sample_rate : 44100;
     reset(s, rate);
+    if (s->seen) memset(s->seen, 0, s->rom_size / 8);
     GbsInfo *g = &s->gbs;
     s->rom[0x104] = (uint8_t)(track < 0 ? 0 : track >= g->tracks ? g->tracks - 1 : track);
     s->cpu.pc = 0x100;
@@ -270,7 +289,7 @@ void gb_sys_run(GbSys *s, int16_t *out, int frames) {
 }
 
 void gb_sys_free(GbSys *s) {
-    free(s->rom); free(s->pcm);
-    s->rom = NULL; s->rom_size = 0;
+    free(s->rom); free(s->pcm); free(s->seen);
+    s->rom = NULL; s->rom_size = 0; s->seen = NULL;
     s->pcm = NULL; s->pcm_len = s->pcm_cap = 0;   /* the GbSys can be loaded again */
 }

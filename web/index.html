@@ -229,12 +229,14 @@ $("prev").onclick = () => go(state.track - 1);
 $("next").onclick = () => go(state.track + 1);
 $("tracks").onchange = e => go(Number(e.target.value));
 const drop = $("drop");
-drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
-drop.ondragleave = () => drop.classList.remove("over");
-drop.ondrop = e => {
+/* the whole page takes drops: outside the box the browser would try to open the file itself */
+window.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+window.ondragleave = e => { if (!e.relatedTarget) drop.classList.remove("over"); };
+window.ondrop = e => {
   e.preventDefault(); drop.classList.remove("over");
   const f = e.dataTransfer.files[0];
   if (f) load(() => f.arrayBuffer(), f.name);
+  else showError("the browser didn't pass that file on: use \"Choose a file\"");
 };
 
 function scope() {                                  /* waveform */
