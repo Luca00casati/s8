@@ -24,3 +24,9 @@ dist/
 web/s8.wasm
 web/first_song.s8
 node_modules/
+/gb
+tests/gb_test
+# saved games
+*.sav
+*.dll
+*.tmp

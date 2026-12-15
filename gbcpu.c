@@ -180,7 +180,10 @@ int gb_cpu_step(GbCpu *c) {
     case 0x00: break;                                                    /* NOP */
     case 0x10: fetch(c); if (c->stop) c->stop(c->user); break;         /* STOP */
     case 0x76:                                                           /* HALT */
-        if (!c->ime && !enable && pending(c)) c->halt_bug = 1;   /* EI;HALT is serviced normally */
+        if (!c->ime && pending(c)) {
+            if (enable) c->pc--;             /* EI; HALT: the interrupt returns to the HALT */
+            else c->halt_bug = 1;
+        }
         else c->halted = 1;
         break;
     case 0xF3: c->ime = 0; enable = 0; break;                            /* DI */

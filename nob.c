@@ -1,13 +1,14 @@
 /* nob.c - build script for s8 (https://github.com/tsoding/nob.h).
  *
  * Bootstrap once:   cc -o nob nob.c
- * Then:             ./nob                  build libs8.a, song, play, editor
+ * Then:             ./nob                  build libs8.a, song, play, editor, gbs,
+ *                                          and gb if SDL2 is installed
  *                   ./nob test             build and run all tests
  *                   ./nob golden           re-record the demo render hashes
  *                   ./nob install [--prefix /usr/local] [--destdir DIR]
  *                   ./nob uninstall [--prefix ...] [--destdir ...]
  *                   ./nob clean
- *                   ./nob fetch-roms       download blargg's test ROMs (needs curl)
+ *                   ./nob fetch-roms       download test ROMs (needs curl)
  *                   ./nob romtest          run the ROMs in tests/roms on the CPU
  *                   ./nob dist [NAME]      release folder dist/NAME: programs, docs
  *                   ./nob web              browser player: web/s8.wasm (clang, wasm32)
@@ -22,11 +23,11 @@
 #define CFLAGS "-std=c99", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-ffp-contract=off"
 
 /* The sound library: no dependencies, not even libm. */
-static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", "gbcpu.c", "gbsys.c", "gbrip.c", "m3u.c", "speech.c",
+static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "midi.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbrip.c", "m3u.c", "speech.c",
                                  "inflate.c", "vgm.c", "gbtexport.c", "gbtsynth.c" };
 static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h" };
 /* Every object is rebuilt when any of these change (simple and safe). */
-static const char *ALL_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
+static const char *ALL_HDR[] = { "gbvideo.h", "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
                                  "demo.h", "s8audio.h", "editor.h", "term.h" };
 /* the terminal layer (programs with audio) and the editor's other files */
 static const char *TERM_SRC[] = { "term.c" };
@@ -150,16 +151,75 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     return cmd_run(cmd);
 }
 
+/* SDL2's compiler options: $S8_SDL2 ("-I... -L... -lSDL2"), pkg-config or
+   sdl2-config. NULL: not installed, and ./gb isn't built. */
+static const char *sdl2(Cmd *cmd) {
+    static const char *const ask[][4] = { { "pkg-config", "--cflags", "--libs", "sdl2" }, { "sdl2-config", "--cflags", "--libs", NULL } };
+    const char *env = getenv("S8_SDL2"), *out = "sdl2.tmp", *found = NULL;
+    if (env && *env) return env;
+#ifndef _WIN32
+    if (windows()) return NULL;                     /* those would answer for this system */
+#endif
+    Log_Level level = minimal_log_level;
+    for (size_t i = 0; i < ARRAY_LEN(ask) && !found; i++) {
+        String_Builder sb = {0};
+        for (size_t k = 0; k < 4 && ask[i][k]; k++) cmd_append(cmd, ask[i][k]);
+        minimal_log_level = NO_LOGS;
+        if (cmd_run(cmd, .stdout_path = out, .stderr_path = "sdl2err.tmp") && read_entire_file(out, &sb)) {
+            sb_append_null(&sb);
+            found = temp_strdup(sb.items);
+        }
+        cmd->count = 0;
+        sb_free(sb);
+    }
+    if (file_exists(out) == 1) delete_file(out);
+    if (file_exists("sdl2err.tmp") == 1) delete_file("sdl2err.tmp");
+    minimal_log_level = level;
+    return found;
+}
+
+/* append the options that gb.c needs; not e.g. -Dmain=SDL_main or -mwindows */
+static void append_sdl2(Cmd *cmd, const char *flags, bool libs) {
+    char *copy = temp_strdup(flags);
+    for (char *w = strtok(copy, " \t\r\n"); w; w = strtok(NULL, " \t\r\n")) {
+        bool lib = !strncmp(w, "-L", 2) || !strcmp(w, "-lSDL2") || !strncmp(w, "-Wl,-rpath", 10);
+        if (lib ? libs : !libs && !strncmp(w, "-I", 2)) cmd_append(cmd, w);
+    }
+}
+
+/* the game player, if SDL2 is there; gb_test includes gb.c */
+static bool build_gb(Cmd *cmd, const char *out, const char *src, bool *built) {
+    const char *flags = sdl2(cmd), *extra[] = { LIB, "gb.c" };
+    *built = flags != NULL;
+    if (!flags) {
+        nob_log(WARNING, "SDL2 not found: ./gb is not built (Debian, Ubuntu: apt install libsdl2-dev)");
+        return true;
+    }
+    out = exe(out);
+    int r = stale(out, src, extra, ARRAY_LEN(extra));
+    if (r <= 0) return r == 0;
+    cmd_append(cmd, cc(), CFLAGS);
+    append_sdl2(cmd, flags, false);
+    cmd_append(cmd, "-o", out, src, LIB);
+    if (windows() && !strcmp(src, "gb.c")) cmd_append(cmd, "-mwindows");     /* no console window */
+    append_sdl2(cmd, flags, true);
+    return cmd_run(cmd);
+}
+
 static bool build_all(Cmd *cmd) {
+    bool gb;
     return build_lib(cmd)
         && link_prog(cmd, "song", "song.c", P_PLAIN)              /* no -lm: libm-free */
         && link_prog(cmd, "play", "play.c", P_AUDIO)
         && link_prog(cmd, "editor", "editor.c", P_AUDIO | P_EDITOR)
-        && link_prog(cmd, "gbs", "gbs.c", P_GBS);
+        && link_prog(cmd, "gbs", "gbs.c", P_GBS)
+        && build_gb(cmd, "gb", "gb.c", &gb);
 }
 
+static bool have_gb;                                /* SDL2 is there */
 static bool build_tests(Cmd *cmd) {
     return build_lib(cmd)
+        && build_gb(cmd, "tests/gb_test", "tests/gb_test.c", &have_gb)
         && link_prog(cmd, "tests/run_tests", "tests/test.c", P_PLAIN)         /* no -lm */
         && link_prog(cmd, "tests/run_accuracy", "tests/accuracy.c", P_PLAIN)
         && link_prog(cmd, "tests/romtest", "tests/romtest.c", P_PLAIN)
@@ -170,7 +230,9 @@ static bool run_tests(Cmd *cmd) {
     if (!build_tests(cmd)) return false;
     run_prog(cmd, "./tests/run_tests");    if (!cmd_run(cmd)) return false;
     run_prog(cmd, "./tests/run_accuracy"); if (!cmd_run(cmd)) return false;
-    run_prog(cmd, "./tests/cxx_check");    return cmd_run(cmd);
+    run_prog(cmd, "./tests/cxx_check");    if (!cmd_run(cmd)) return false;
+    if (!have_gb) return true;
+    run_prog(cmd, "./tests/gb_test");      return cmd_run(cmd);
 }
 
 /* ---------------- install ---------------- */
@@ -235,7 +297,9 @@ static bool install(Cmd *cmd, const char *prefix, const char *destdir, bool remo
 
 /* ---------------- test ROMs ---------------- */
 #define ROM_BASE "https://raw.githubusercontent.com/retrio/gb-test-roms/master/"
-static const char *ROMS[][2] = {   /* local name, path in blargg's gb-test-roms */
+static const char *ROMS[][3] = {   /* local name, path in blargg's gb-test-roms or URL, hash of the screen */
+    { "ppu-dmg-acid2.gb", "https://github.com/mattcurrie/dmg-acid2/releases/download/v1.0/dmg-acid2.gb", "9BDD26B3" },
+    { "ppu-cgb-acid2.gbc", "https://github.com/mattcurrie/cgb-acid2/releases/download/v1.1/cgb-acid2.gbc", "056E37EF" },
     { "cpu-01-special.gb", "cpu_instrs/individual/01-special.gb" },
     { "cpu-02-interrupts.gb", "cpu_instrs/individual/02-interrupts.gb" },
     { "cpu-03-op sp,hl.gb", "cpu_instrs/individual/03-op%20sp,hl.gb" },
@@ -271,7 +335,7 @@ static bool fetch_roms(Cmd *cmd) {
     for (size_t i = 0; i < ARRAY_LEN(ROMS); i++) {
         const char *out = temp_sprintf("tests/roms/%s", ROMS[i][0]);
         if (file_exists(out) == 1) continue;
-        cmd_append(cmd, "curl", "-fsSL", "-o", out, temp_sprintf(ROM_BASE "%s", ROMS[i][1]));
+        cmd_append(cmd, "curl", "-fsSL", "-o", out, strncmp(ROMS[i][1], "https:", 6) ? temp_sprintf(ROM_BASE "%s", ROMS[i][1]) : ROMS[i][1]);
         if (!cmd_run(cmd)) return false;
     }
     nob_log(INFO, "%zu test ROMs in tests/roms", ARRAY_LEN(ROMS));
@@ -286,7 +350,8 @@ static bool rom_tests(Cmd *cmd) {
         if (file_exists(rom) != 1) continue;
         ran++;
         run_prog(cmd, "./tests/romtest");
-        cmd_append(cmd, rom, "60");
+        if (ROMS[i][2]) cmd_append(cmd, rom, "--screen", ROMS[i][2]);
+        else cmd_append(cmd, rom, "60");
         if (cmd_run(cmd)) passed++;
     }
     if (!ran) { nob_log(ERROR, "no ROMs in tests/roms: run ./nob fetch-roms first"); return false; }
@@ -312,7 +377,7 @@ static bool web(Cmd *cmd) {
     cmd_append(cmd, clang && *clang ? clang : "clang", "--target=wasm32", "-std=c99", "-O2",
                "-Wall", "-Wextra", "-ffp-contract=off", "-ffreestanding", "-nostdlib", "-nostdlibinc",
                "-Iweb/libc", "-Wl,--no-entry", "-Wl,--strip-all", "-Wl,-z,stack-size=1048576", "-o", "web/s8.wasm",
-               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbcpu.c", "gbsys.c", "gbrip.c",
+               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbrip.c",
                "vgm.c", "inflate.c", "gbtsynth.c");
     if (!cmd_run(cmd)) return false;
     return copy_file("examples/first_song.s8", "web/first_song.s8");
@@ -325,9 +390,11 @@ static bool dist(Cmd *cmd, const char *name) {
     if (!mkdir_if_not_exists("dist") || !mkdir_if_not_exists(dir) ||
         !mkdir_if_not_exists(temp_sprintf("%s/docs", dir)) ||
         !mkdir_if_not_exists(temp_sprintf("%s/examples", dir))) return false;
-    static const char *progs[] = { "song", "play", "editor", "gbs" };
+    static const char *progs[] = { "song", "play", "editor", "gbs", "gb" };
     for (size_t i = 0; i < ARRAY_LEN(progs); i++)
+        if (i < 4 || file_exists(exe(progs[i])) == 1)           /* no gb without SDL2 */
         if (!copy_file(exe(progs[i]), temp_sprintf("%s/%s", dir, exe(progs[i])))) return false;
+    if (windows() && file_exists("SDL2.dll") == 1 && !copy_file("SDL2.dll", temp_sprintf("%s/SDL2.dll", dir))) return false;
     return copy_file("README.md", temp_sprintf("%s/README.md", dir))
         && copy_file("LICENSE", temp_sprintf("%s/LICENSE", dir))
         && copy_file("docs/TUTORIAL.md", temp_sprintf("%s/docs/TUTORIAL.md", dir))
@@ -337,7 +404,7 @@ static bool dist(Cmd *cmd, const char *name) {
 static void clean(void) {
     static const char *files[] = {
         "song", "play", "editor", "gbs", "song.wav", LIB, "demo.o", "s8audio.o", "miniaudio_impl.o",
-        "tests/run_tests", "tests/run_accuracy", "tests/romtest", "tests/cxx_check", "tests/fuzz" };
+        "tests/run_tests", "tests/run_accuracy", "tests/romtest", "tests/cxx_check", "tests/fuzz", "gb", "tests/gb_test" };
     for (size_t i = 0; i < ARRAY_LEN(files); i++) {
         if (file_exists(files[i]) == 1) delete_file(files[i]);
         const char *e = temp_sprintf("%s.exe", files[i]);

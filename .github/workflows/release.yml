@@ -57,6 +57,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - name: SDL2, for ./gb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev
+
       - name: Build and test
         run: |
           cc -o nob nob.c
@@ -65,6 +70,7 @@ jobs:
         run: |
           name="s8-${VERSION}-${{ matrix.platform }}"
           ./nob dist "$name"
+          test -f "dist/$name/gb"
           tar -C dist -czf "$name.tar.gz" "$name"
       - name: Browser player
         if: runner.os == 'Linux'
@@ -98,7 +104,15 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
-          install: mingw-w64-x86_64-gcc zip
+          install: mingw-w64-x86_64-gcc curl zip
+      - name: SDL2 (its own release; the DLL goes into the download)
+        run: |
+          curl -fsSL -o sdl2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.4/SDL2-devel-2.32.4-mingw.tar.gz
+          echo "c2ec09788ab99b23b8e8e472775e5f728da549ae27898280cedbb15da87f47c1  sdl2.tar.gz" | sha256sum -c
+          mkdir sdl2 && tar -xzf sdl2.tar.gz -C sdl2 --strip-components=2 SDL2-2.32.4/x86_64-w64-mingw32
+          cp sdl2/bin/SDL2.dll . && cp sdl2/bin/SDL2.dll tests/
+          echo "S8_SDL2=-I$(cygpath -m "$PWD")/sdl2/include/SDL2 -L$(cygpath -m "$PWD")/sdl2/lib -lSDL2" >> "$(cygpath -u "$GITHUB_ENV")"
+
       - name: Build and test
         run: |
           gcc -o nob nob.c
@@ -107,6 +121,7 @@ jobs:
         run: |
           name="s8-${VERSION}-windows-x86_64"
           ./nob dist "$name"
+          test -f "dist/$name/gb.exe" && test -f "dist/$name/SDL2.dll"
           (cd dist && zip -r "../$name.zip" "$name")
       - uses: actions/upload-artifact@v7
         with:

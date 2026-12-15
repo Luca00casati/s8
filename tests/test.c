@@ -1075,6 +1075,138 @@ static void test_cartridges(void) {
     gb_sys_free(&g);
 }
 
+/* ---------------- picture, Game Boy Color, clock, saves ---------------- */
+static GbSys vsys;
+static uint16_t vscreen[GB_SCREEN_W * GB_SCREEN_H];
+static void poke(int a, int v) { vsys.cpu.write(&vsys, (uint16_t)a, (uint8_t)v); }
+static int peek(int a) { return vsys.cpu.read(&vsys, (uint16_t)a); }
+static int dot(int x, int y) { return vscreen[y * GB_SCREEN_W + x]; }
+
+/* a cartridge that does nothing (JR -2), for the test to poke at */
+static void idle_cart(int type, int ram, int cgb) {
+    static uint8_t rom[0x8000];
+    memset(rom, 0, sizeof rom);
+    rom[0x100] = 0x18; rom[0x101] = 0xFE;
+    rom[0x143] = (uint8_t)cgb; rom[0x147] = (uint8_t)type; rom[0x149] = (uint8_t)ram;
+    vsys.screen = vscreen;
+    CHECK(!gb_sys_load_rom(&vsys, rom, sizeof rom, RATE), "cartridge loads");
+}
+static void tile(int n, int lo, int hi) { for (int i = 0; i < 8; i++) { poke(0x8000 + n * 16 + i * 2, lo); poke(0x8001 + n * 16 + i * 2, hi); } }
+static void object(int n, int x, int y, int t, int attr) { const int v[4] = { y + 16, x + 8, t, attr }; for (int i = 0; i < 4; i++) poke(0xFE00 + n * 4 + i, v[i]); }
+
+static void test_video(void) {
+    enum { W = 0x7FFF, L = 0x56B5, D = 0x294A, B = 0 };       /* white, light, dark, black */
+    idle_cart(0, 0, 0);
+    CHECK(!vsys.cgb && vsys.cpu.a == 0x01, "a plain game runs on a DMG");
+    tile(1, 0xF0, 0x00); tile(2, 0xFF, 0xFF);                 /* half light; all black */
+    poke(0x9800, 1); poke(0x9C00, 2);
+    poke(0xFF47, 0xE4); poke(0xFF48, 0xE4); poke(0xFF49, 0x1B);
+    object(0, 20, 0, 2, 0); object(1, 24, 0, 2, 0x10);        /* the left one is on top; OBP1 is reversed */
+    object(2, 0, 4, 2, 0x80);                                 /* behind the background */
+    poke(0xFF4A, 100); poke(0xFF4B, 7 + 150);                 /* window in the corner */
+    poke(0xFF40, 0xF3);
+    gb_sys_run_frame(&vsys, NULL, 0); gb_sys_run_frame(&vsys, NULL, 0); gb_sys_run_frame(&vsys, NULL, 0);
+    CHECK(dot(0, 0) == L && dot(3, 0) == L && dot(4, 0) == W && dot(0, 12) == W, "background tile");
+    CHECK(dot(20, 0) == B && dot(27, 0) == B && dot(28, 0) == W && dot(20, 8) == W, "objects: the leftmost wins");
+    CHECK(dot(0, 4) == L && dot(4, 4) == B && dot(0, 8) == B, "object behind the background");
+    CHECK(dot(150, 100) == B && dot(149, 100) == W && dot(150, 99) == W, "window");
+    poke(0xFF43, 2);
+    gb_sys_run_frame(&vsys, NULL, 0);
+    CHECK(dot(1, 0) == L && dot(2, 0) == W, "scrolled");
+    /* a palette change in the middle of a line only changes the rest of it */
+    while (vsys.ly != 50 || vsys.mode != 3) gb_cpu_step(&vsys.cpu);
+    while (vsys.lcd_clock % 456 < 172) gb_cpu_step(&vsys.cpu);
+    poke(0xFF47, 0xFF);
+    gb_sys_run_frame(&vsys, NULL, 0);
+    CHECK(dot(40, 50) == W && dot(130, 50) == B && dot(5, 51) == B && dot(5, 49) == W, "mid-line change");
+    /* LY = LYC, and no picture without the LCD */
+    poke(0xFF45, 77); poke(0xFF41, 0x40); poke(0xFF0F, 0);
+    while (!(peek(0xFF0F) & 2)) gb_cpu_step(&vsys.cpu);
+    CHECK(peek(0xFF44) == 77, "LYC interrupt in line %d", peek(0xFF44));
+    poke(0xFF40, 0);
+    CHECK(dot(130, 51) == W && peek(0xFF44) == 0, "LCD off: white");
+    uint64_t t = vsys.real_clock;
+    gb_sys_run_frame(&vsys, NULL, 0);
+    CHECK(vsys.real_clock - t < 80000, "frames go on with the LCD off");
+    poke(0xFF00, 0x10); poke(0xFF0F, 0);
+    gb_sys_set_keys(&vsys, GB_KEY_A);
+    CHECK(peek(0xFF0F) & 0x10, "pressing a button interrupts");
+}
+
+static void test_color(void) {
+    idle_cart(0x1B, 3, 0x80);
+    CHECK(vsys.cgb && vsys.color && vsys.cpu.a == 0x11, "a colour game runs on a CGB");
+    for (int b = 1; b < 8; b++) { poke(0xFF70, b); poke(0xD000, b * 3); }
+    int ok = 1;
+    for (int b = 1; b < 8; b++) { poke(0xFF70, b); ok &= peek(0xD000) == b * 3 && peek(0xF000) == b * 3; }
+    poke(0xFF70, 0);
+    CHECK(ok && peek(0xD000) == 3, "work RAM banks");
+    /* palette 3, colour 1 = red, as tile attributes in bank 1 ask for; a flipped tile */
+    poke(0xFF40, 0);
+    poke(0xFF68, 0x80 | 26); poke(0xFF69, 0x1F); poke(0xFF69, 0x00);
+    CHECK((peek(0xFF68) & 63) == 28, "palette index moves on");
+    tile(1, 0xF0, 0);
+    poke(0x9800, 1);
+    poke(0xFF4F, 1); poke(0x9800, 0x23); poke(0xFF4F, 0);
+    CHECK(peek(0x9800) == 1 && peek(0xFF4F) == 0xFE, "video RAM banks");
+    /* all at once, then 16 bytes per line */
+    for (int i = 0; i < 64; i++) poke(0xC000 + i, i + 1);
+    const int from_to[4] = { 0xC0, 0x00, 0x88, 0x00 };
+    for (int i = 0; i < 4; i++) poke(0xFF51 + i, from_to[i]);
+    uint64_t t = vsys.real_clock;
+    poke(0xFF55, 1);
+    CHECK(peek(0x8800) == 1 && peek(0x881F) == 32 && peek(0x8820) == 0 && peek(0xFF55) == 0xFF, "DMA to video RAM");
+    CHECK(vsys.real_clock - t == 64, "which takes %d clocks", (int)(vsys.real_clock - t));
+    poke(0xFF40, 0x91);
+    for (int i = 0; i < 4; i++) poke(0xFF51 + i, from_to[i] + (i == 2));
+    while (vsys.mode != 3) gb_cpu_step(&vsys.cpu);
+    poke(0xFF55, 0x83);
+    CHECK(peek(0xFF55) == 3 && peek(0x8900) == 0, "HBlank DMA waits");
+    while (vsys.mode != 0) gb_cpu_step(&vsys.cpu);
+    CHECK(peek(0xFF55) == 2 && peek(0x890F) == 16 && peek(0x8910) == 0, "16 bytes in the first HBlank");
+    gb_sys_run_frame(&vsys, NULL, 0); gb_sys_run_frame(&vsys, NULL, 0);
+    CHECK(peek(0xFF55) == 0xFF && peek(0x893F) == 64, "and the rest in the next ones");
+    CHECK(dot(0, 0) == 0x7FFF && dot(4, 0) == 0x001F && dot(7, 0) == 0x001F, "colour from palette 3, tile flipped");
+    gb_sys_set_cgb(&vsys, -1);
+    gb_sys_restart(&vsys);
+    CHECK(!vsys.cgb && vsys.cpu.a == 1 && peek(0xFF70) == 0xFF, "the same game on a DMG");
+    gb_sys_set_cgb(&vsys, 0);
+}
+
+static void test_saves(void) {
+    static uint8_t data[GB_SAVE_MAX];
+    idle_cart(0x10, 3, 0);                                    /* MBC3, clock, battery, 32 KB */
+    CHECK(peek(0xA000) == 0xFF, "cartridge RAM is off at first");
+    poke(0x0000, 0x0A);
+    for (int b = 0; b < 4; b++) { poke(0x4000, b); poke(0xA123, b + 5); }
+    CHECK(vsys.ram_dirty, "a write is noticed");
+    const int set[5] = { 50, 59, 23, 255, 0 };
+    for (int i = 0; i < 5; i++) { poke(0x4000, 8 + i); poke(0xA000, set[i]); }
+    for (int i = 0; i < 12 * 60; i++) gb_sys_run_frame(&vsys, NULL, 0);
+    poke(0x4000, 8); CHECK(peek(0xA000) == 50, "the clock is read when it is latched");
+    poke(0x6000, 0); poke(0x6000, 1);
+    int now[5];
+    for (int i = 0; i < 5; i++) { poke(0x4000, 8 + i); now[i] = peek(0xA000); }
+    CHECK(now[0] == 2 && now[1] == 0 && now[2] == 0 && now[3] == 0 && now[4] == 1, "clock: day %d, %d:%d:%d",
+          now[4] << 8 | now[3], now[2], now[1], now[0]);
+    size_t n = gb_sys_save(&vsys, data, 1000000);
+    CHECK(n == 0x8000 + 48 && data[0x2123] == 6, "save of %d bytes", (int)n);
+    idle_cart(0x10, 3, 0);
+    gb_sys_load_save(&vsys, data, n, 1000000 + 86400 + 61);    /* a day and a minute later */
+    poke(0x0000, 0x0A); poke(0x4000, 3);
+    CHECK(peek(0xA123) == 8 && vsys.rtc[0] == 3 && vsys.rtc[1] == 1 && vsys.rtc[3] == 1, "save is back, and the clock went on");
+    gb_sys_restart(&vsys);
+    poke(0x0000, 0x0A); poke(0x4000, 3);
+    CHECK(peek(0xA123) == 8, "restarting keeps the cartridge RAM");
+    gb_sys_load_save(&vsys, data, 7, 0);                       /* cut off: no harm */
+    idle_cart(0x00, 0, 0);
+    CHECK(gb_sys_save(&vsys, NULL, 0) == 0, "no battery, no save");
+    idle_cart(0x1C, 0, 0);
+    poke(0x4000, 8); CHECK(vsys.rumble, "the motor");
+    idle_cart(0xFC, 0, 0); CHECK(!gb_sys_supported(&vsys), "the camera isn't supported");
+    gb_sys_free(&vsys);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--example-hash")) return example_hash();
     if (argc > 2 && !strcmp(argv[1], "--write-rom")) {      /* the made-up game, for the browser test */
@@ -1087,7 +1219,7 @@ int main(int argc, char **argv) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
         test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
-        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example(); test_cartridges(); test_rip();
+        test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example(); test_cartridges(); test_video(); test_color(); test_saves(); test_rip();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();
     const char *golden = "tests/golden.txt";

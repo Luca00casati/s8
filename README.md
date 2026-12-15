@@ -1,6 +1,7 @@
 # s8
 
-A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
+A Game Boy sound chip emulator, an LSDJ-style tracker and a Game Boy (Color)
+emulator, in plain C99.
 
 - **`gbapu`**: register-accurate DMG/CGB APU. Event-driven and band-limited
   (aliasing around −75 dB). Emulates the frame sequencer, sweep, length and
@@ -12,8 +13,9 @@ A Game Boy sound chip emulator and an LSDJ-style tracker, in plain C99.
 - **`.s8`**: a plain-text song format you can read, diff and write by hand.
 - **`editor`**: a terminal tracker editor: edit while the song plays.
 - **`play`**: a minimal real-time player with keyboard jamming.
-- **`gbcpu` / `gbsys`**: the Game Boy CPU (SM83, M-cycle accurate) and enough
-  of the machine to run sound code: memory, banking, timer, interrupts.
+- **`gbcpu` / `gbsys`**: the whole Game Boy and Game Boy Color: CPU (SM83,
+  M-cycle accurate), picture, memory, cartridges, timer, interrupts.
+- **`gb`**: play games: a window, sound, keyboard and game controllers (SDL2).
 - **`gbs`**: a player for Game Boy music: `.gbs` files (run on the emulated
   CPU), their `.m3u` playlists, the music inside plain `.gb` game ROMs, and `.vgm` / `.vgz` register logs.
 
@@ -28,9 +30,9 @@ so all you need is a C compiler.
 
 ```sh
 cc -o nob nob.c   # once; nob rebuilds itself when nob.c changes
-./nob             # builds libs8.a, ./editor, ./song, ./play and ./gbs
+./nob             # builds libs8.a, ./editor, ./song, ./play, ./gbs and (with SDL2) ./gb
 ./nob test        # all tests
-./nob fetch-roms  # download blargg's test ROMs into tests/roms (curl)
+./nob fetch-roms  # download the test ROMs into tests/roms (curl)
 ./nob romtest     # run them on the emulated CPU
 ./nob clean
 ```
@@ -38,14 +40,16 @@ cc -o nob nob.c   # once; nob rebuilds itself when nob.c changes
 Builds are incremental and compile in parallel; `CC` and `CXX` are honoured.
 The library itself (`gbapu.c gbtrack.c gbtsong.c midi.c`) has no
 dependencies, not even libm. `editor` and `play` link miniaudio (vendored in `third_party/`), which
-needs `-lpthread -lm -ldl`.
+needs `-lpthread -lm -ldl`. Only `gb` needs SDL2 (`apt install libsdl2-dev`,
+`brew install sdl2`); without it, everything else is still built.
 
 ### Downloads
 
 Ready-to-run builds for Linux (x86-64) and Windows (x86-64) are on the [releases page](https://github.com/Luca00casati/s8/releases).
 On macOS, build from source as above (v0.2.0 also has an Apple silicon build).
-Each has the four programs, this README, the tutorial and the example song;
-the browser player is `s8-VERSION-web.zip`. Releases are automatic
+Each has the five programs, this README, the tutorial and the example song;
+the browser player is `s8-VERSION-web.zip`. On Linux, `gb` needs SDL2 to be
+installed (`apt install libsdl2-2.0-0`); the Windows download includes it. Releases are automatic
 (`.github/workflows/release.yml`): every push to `main` builds and tests on
 both systems, then publishes a release of `S8_VERSION` from
 `gbtrack.h` if that version has none yet (so releasing means bumping it),
@@ -63,6 +67,10 @@ gcc -o nob nob.c
 CC=gcc CXX=g++ ./nob        # song.exe, play.exe, editor.exe, gbs.exe
 CC=gcc CXX=g++ ./nob test
 ```
+
+For `gb.exe`, also `pacman -S mingw-w64-x86_64-SDL2 mingw-w64-x86_64-pkgconf`,
+or point `S8_SDL2` at SDL's MinGW package: `S8_SDL2="-I.../include/SDL2 -L.../lib -lSDL2"`
+(and keep `SDL2.dll` next to `gb.exe`).
 
 The editor, `play` and `gbs` run in the Windows console (Windows Terminal or
 the classic console). `./nob fuzz` needs a compiler with AddressSanitizer (not MinGW).
@@ -326,8 +334,49 @@ It was tried on three games: Pokemon Blue, Kirby's Pinball Land and Super
 Mario Land 2. In Pokemon Blue, 50 of the 51 tracks of a `.gbs` rip came out
 with the same notes and timing. It won't work for every game: it needs a
 player that runs about once a frame or more, and songs chosen by a number in
-register A or in one variable. Games for the Game Boy Color only aren't
-supported. No ROMs are included: use your own.
+register A or in one variable. Games for both machines are searched as Game
+Boy games. Games for the Color only are
+searched too, but that hasn't found music yet (tried on one homebrew game). No ROMs are included: use your own.
+
+## Playing games (`./gb`)
+
+```sh
+./gb game.gb            # or game.gbc; or start ./gb and drop a ROM on the window
+./gb --scale 6 game.gb  # bigger; --fullscreen
+./gb --dmg game.gbc     # on an original Game Boy (--cgb: on a Color)
+```
+
+| | Keyboard | Controller |
+|---|---|---|
+| D-pad | arrows | d-pad or left stick |
+| A, B | X, Z | A or Y, B or X |
+| Start, Select | Enter, right Shift or Backspace | Start, Back |
+| Fast (hold) | Tab | right shoulder |
+| Pause | P | left shoulder |
+| Colours | C | |
+| Mute, screenshot | M, F12 | |
+| Full screen | F11 or Alt+Enter | |
+| Restart, quit | Ctrl+R, Esc | |
+
+Controllers can be plugged in at any time; if one is unplugged, the game
+pauses. SDL knows most of them; for others, put a
+[`gamecontrollerdb.txt`](https://github.com/mdqinc/SDL_GameControllerDB) in the
+folder you start `gb` from. Games with a rumble motor use the controller's.
+
+Saved games go to `game.sav` next to the ROM, two seconds after the game
+writes and on exit, in the layout that other emulators use, including the
+clock of games like Pokemon Gold. Black and white games have three palettes
+(`--palette gray`, `green` or `color`); for colour games, C switches between
+colours like the real LCD's and plain ones.
+
+Supported: cartridges without a mapper and with MBC1, MBC2, MBC3 (with clock)
+and MBC5; Game Boy Color double speed, memory banks, palettes and DMA. Not
+supported: the link cable, infrared, Super Game Boy borders, and rare
+cartridges (camera, MBC6, MBC7, HuC1, HuC3, MMM01). No ROMs are included: use
+your own.
+
+In the library, point `GbSys.screen` at 160 x 144 pixels and call
+`gb_sys_run_frame()` and `gb_sys_set_keys()` (`gbsys.h`).
 
 ## MIDI
 
@@ -444,7 +493,7 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 ## Tests
 
 Every push is built and tested on Linux and Windows by GitHub Actions
-(`.github/workflows/ci.yml`): the build, `./nob test` and blargg's ROMs
+(`.github/workflows/ci.yml`): the build, `./nob test` and the test ROMs
 everywhere, plus an editor session, a fuzzing run and an install on Linux.
 macOS is off for now (GitHub's macOS machines are often not available); it last
 passed on 15 December 2026.
@@ -459,12 +508,14 @@ speech) under AddressSanitizer and UndefinedBehaviorSanitizer. It is
 deterministic, so any failure reproduces. Builds use `-ffp-contract=off`, so floating-point results (and
 the rendered-audio checksums) are the same with GCC and Clang.
 
-`./nob romtest` runs blargg's test ROMs on the emulated machine (fetch them
-with `./nob fetch-roms`; they are not part of this repository). All 28 pass:
+`./nob romtest` runs test ROMs on the emulated machine (fetch them
+with `./nob fetch-roms`; they are not part of this repository). All 30 pass: `dmg-acid2` and `cgb-acid2` (the
+picture, exact to the pixel), and blargg's
 `cpu_instrs` 01-11, `instr_timing`, `mem_timing` 01-03, `halt_bug` and
 `dmg_sound` 01-12, including the DMG wave RAM access quirks (09, 10, 12).
 
-`./nob test` runs three suites (the third checks the headers from C++). `tests/accuracy.c` ports the cases of blargg's
+`./nob test` runs three suites (the third checks the headers from C++), and with SDL2
+a fourth: `tests/gb_test.c` plays a made-up game with keys and a virtual controller. `tests/accuracy.c` ports the cases of blargg's
 `dmg_sound` test ROMs (registers, length counters, trigger, sweep, overflow,
 frame-sequencer timing, power) to the APU, plus duty, noise, wave and
 envelope checks. `tests/test.c` checks registers, power and length behaviour, zombie mode, CGB

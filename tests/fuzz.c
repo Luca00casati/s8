@@ -101,13 +101,32 @@ static void fuzz_gbs(int iters) {
     gb_sys_free(&sys);
 }
 
+/* random code on every kind of cartridge, with the picture on, and random saves */
 static void fuzz_rom(int iters) {
+    static const uint8_t TYPE[] = { 0x00, 0x03, 0x06, 0x10, 0x13, 0x1B, 0x1E, 0xFF };
+    static uint16_t screen[GB_SCREEN_W * GB_SCREEN_H];
+    static uint8_t save[GB_SAVE_MAX];
     for (int i = 0; i < iters; i++) {
-        size_t m = 0x8000 * (1 + rnd() % 2);
+        size_t m = i % 5 ? 0x8000 * (1 + rnd() % 2) : 0x150 + rnd() % 0xFEB0;
         for (size_t k = 0; k < m; k++) a[k] = (uint8_t)rnd();
-        a[0x147] = (uint8_t)(i % 2 ? 0x19 : 0x01);
+        a[0x147] = TYPE[rnd() % sizeof TYPE]; a[0x149] = (uint8_t)(rnd() % 8);
         memset(&sys, 0, sizeof sys);
-        if (gb_sys_load_rom(&sys, a, m, 44100) == 0) gb_sys_run(&sys, pcm, 2048);
+        sys.screen = screen;
+        gb_sys_set_cgb(&sys, (int)(rnd() % 3) - 1);
+        if (gb_sys_load_rom(&sys, a, m, 44100) == 0) {
+            for (size_t k = 0; k < sizeof save; k++) save[k] = (uint8_t)rnd();
+            gb_sys_load_save(&sys, save, rnd() % (sizeof save + 1), rnd());
+            for (int k = 0; k < 300; k++) {                    /* video registers get strange values, too */
+                sys.cpu.write(&sys, (uint16_t)(0xFF40 + rnd() % 0x38), (uint8_t)rnd());
+                sys.cpu.write(&sys, (uint16_t)rnd(), (uint8_t)rnd());
+                for (int n = 0; n < 40; n++) gb_cpu_step(&sys.cpu);
+            }
+            sys.cpu.write(&sys, 0xFF40, (uint8_t)(0x80 | rnd()));
+            for (int k = 0; k < 3; k++) { gb_sys_set_keys(&sys, (int)(rnd() & 255)); gb_sys_run_frame(&sys, pcm, 100); }
+            gb_sys_run(&sys, pcm, 2048);
+            gb_sys_save(&sys, save, rnd());
+            gb_sys_restart(&sys);
+        }
         gb_sys_free(&sys);
     }
 }
@@ -224,7 +243,7 @@ int main(int argc, char **argv) {
     if (scale < 1) scale = 1;
     struct { const char *name; void (*fn)(int); int iters; } T[] = {
         { ".s8 songs", fuzz_s8, 3000 }, { ".m3u playlists", fuzz_m3u, 5000 }, { ".gbs files", fuzz_gbs, 1500 },
-        { "ROMs", fuzz_rom, 200 }, { ".songs files", fuzz_songs, 10000 }, { ".vgm files", fuzz_vgm, 3000 }, { "gzip/deflate", fuzz_inflate, 5000 },
+        { "ROMs", fuzz_rom, 600 }, { ".songs files", fuzz_songs, 10000 }, { ".vgm files", fuzz_vgm, 3000 }, { "gzip/deflate", fuzz_inflate, 5000 },
         { "MIDI bytes", fuzz_midi, 2000 }, { ".wav samples", fuzz_wav, 1500 }, { "speech", fuzz_speech, 400 },
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {

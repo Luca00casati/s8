@@ -1,5 +1,6 @@
 /* gbrip.c - find the music inside a Game Boy ROM: see gbrip.h. */
 #include "gbrip.h"
+#include "gbvideo.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -171,7 +172,7 @@ static void trace_step(Rip *x) {
         x->depth--;
         if (x->depth == x->inside) {
             x->inside = -1;
-            if (x->n_shot < SHOTS && c->clocks / FRAME >= (uint64_t)SHOT_AT[x->n_shot]) x->shot[x->n_shot++] = *g;
+            if (x->n_shot < SHOTS && g->real_clock / FRAME >= (uint64_t)SHOT_AT[x->n_shot]) x->shot[x->n_shot++] = *g;
             if (x->sound_bank)                         /* which variables always name this bank? */
                 for (int a = 0xC000; a < 0xFFFF; a = a == 0xDFFF ? 0xFF80 : a + 1)
                     if (!x->not_bank[a] && x->bus_read(g, (uint16_t)a) != x->sound_bank) x->not_bank[a] = 1;
@@ -198,7 +199,11 @@ static void trace_step(Rip *x) {
     x->stack[x->depth].f = f; x->stack[x->depth++].sp = c->sp;
 }
 
+/* a game for both machines is searched as a Game Boy one: less to get wrong */
+static int machine(const uint8_t *rom) { return (rom[0x143] & 0xC0) == 0xC0 ? 1 : -1; }
+
 static void boot(Rip *x) {
+    x->g.cgb_pref = machine(x->rom);
     gb_sys_load_rom(&x->g, x->rom, x->g.rom_size, 8000);
     x->g.sound_write = trace_sound; x->g.sound_user = x;
     x->bus_read = x->g.cpu.read; x->bus_write = x->g.cpu.write;
@@ -208,8 +213,8 @@ static void boot(Rip *x) {
 }
 
 static void run_game(Rip *x, int until) {
-    while (x->g.cpu.clocks < (uint64_t)until * FRAME) {
-        x->g.keys = (uint8_t)buttons(x->g.cpu.clocks / FRAME);
+    while (x->g.real_clock < (uint64_t)until * FRAME) {
+        x->g.keys = (uint8_t)buttons(x->g.real_clock / FRAME);
         trace_step(x);
     }
 }
@@ -271,11 +276,11 @@ static void fresh(Rip *x, const GbSys *from) {
 
 static int play_frames(Rip *x, int n) {
     for (int end = x->frame + n; x->frame < end; x->frame++) {
-        x->g.lcd_clock = 144 * 456;
+        x->g.lcd_clock = 144 * 456; gb_video_place(&x->g);
         x->g.io[0x0F] = 0;
         set_regs(&x->g.cpu, x->player_r);
         if (x->player_bank) x->g.rom_bank = x->player_bank;
-        if (call(x, x->player, 3 * FRAME) || x->stop || (x->odd && !x->lax && !x->learn)) return -1;
+        if (call(x, x->player, 3 * FRAME << x->g.double_speed) || x->stop || (x->odd && !x->lax && !x->learn)) return -1;
         if (n > TRY_FRAMES && x->frame - x->last_note > 240) break;          /* over */
     }
     return 0;
@@ -526,6 +531,7 @@ static void idle(GbSys *s, uint32_t clocks) {
     s->cpu.clocks += clocks; s->real_clock += clocks;
     s->div = (uint16_t)(s->div + clocks);
     s->lcd_clock = (s->lcd_clock + clocks) % FRAME;
+    gb_video_place(s);
 }
 
 /* one step of a GbSys that plays a rip: the player once per period, and time
@@ -537,7 +543,7 @@ static void rip_step(GbSys *s) {
     if (s->real_clock < p->next) { idle(s, (uint32_t)(p->next - s->real_clock)); return; }
     p->next += p->period;
     if (p->next < s->real_clock) p->next = s->real_clock;      /* the player took too long */
-    s->lcd_clock = 144 * 456;
+    s->lcd_clock = 144 * 456; gb_video_place(s);
     s->io[0x0F] = s->ie = 0;
     set_regs(c, p->r);
     if (p->rbank) s->rom_bank = p->rbank;
@@ -557,7 +563,8 @@ static void rip_start(GbSys *s, int track) {
     s->rom = old.rom; s->seen = old.seen; s->pcm = old.pcm; s->pcm_cap = old.pcm_cap;
     s->ripped = p; s->rip_start = rip_start; s->rip_step = rip_step;
     s->sample_rate = old.sample_rate; s->gbs = old.gbs;
-    s->cgb_pref = s->cgb = old.cgb_pref;
+    s->cgb_pref = old.cgb_pref; s->cgb = s->color || s->cgb_pref > 0;
+    s->screen = old.screen;
     s->cpu.user = s;
     s->pcm_len = 0; s->frames_done = s->real_clock = s->new_at = 0;
     if (s->seen) memset(s->seen, 0, s->rom_size / 8 + 1);
@@ -795,6 +802,7 @@ char *gb_rip_to_text(const GbSys *s) {
     }
     add(&t, "state %X %X %X %X %X %X %X %X %X %X %X\n", g->cpu.sp, (unsigned)g->rom_bank, (unsigned)g->bank_lo,
         (unsigned)g->bank_hi, (unsigned)g->ram_bank, g->keys, g->div, g->tima, g->tma, g->tac, (unsigned)g->lcd_clock);
+    if (g->double_speed) add(&t, "double\n");
     for (int k = 0; k < 6; k++) {
         int size;
         const uint8_t *m = mem_part(g, k, &size);
@@ -882,12 +890,15 @@ static int read_line(struct GbRipped *p, Line *l, int *ways, int *seen) {
     } else if (word(l, "state")) {
         g->cpu.sp = (uint16_t)number(l, 0xFFFF);
         g->rom_bank = (int)number(l, banks - 1);
-        g->bank_lo = (int)number(l, 255); g->bank_hi = (int)number(l, 3); g->ram_bank = (int)number(l, 3);
+        g->bank_lo = (int)number(l, 255); g->bank_hi = (int)number(l, 3); g->ram_bank = (int)number(l, 15);
         g->keys = (uint8_t)number(l, 255); g->div = (uint16_t)number(l, 0xFFFF);
         g->tima = (uint8_t)number(l, 255); g->tma = (uint8_t)number(l, 255); g->tac = (uint8_t)number(l, 255);
         g->lcd_clock = number(l, FRAME - 1);
+        gb_video_place(g);
+        g->ram_on = 1;
         *seen |= 4;
-    } else if (word(l, "end")) *seen |= 8;
+    } else if (word(l, "double")) g->double_speed = g->cgb;
+    else if (word(l, "end")) *seen |= 8;
     else {
         int k = 0, size;
         while (k < 6 && !word(l, MEM_NAME[k])) k++;
@@ -905,6 +916,7 @@ int gb_rip_from_text(GbSys *s, const uint8_t *rom, size_t size, int sample_rate,
     if (size < 0x8000) return 0;
     struct GbRipped *p = calloc(1, sizeof *p);
     GbSys *g = calloc(1, sizeof *g);
+    if (g) g->cgb_pref = machine(rom);
     if (p && g && !gb_sys_load_rom(g, rom, size, sample_rate)) {
         p->snap = *g;                                          /* a machine with this cartridge... */
         memset(p->snap.io, 0, sizeof p->snap.io);              /* ...whose memory the file has */
