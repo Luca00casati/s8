@@ -926,8 +926,8 @@ static int example_hash(void) {
 
 /* a made-up game: 4 songs, a routine that starts one by number (0 = stop), a
    player called every vblank, and a main loop that changes the song */
-static void test_rip(void) {
-    static uint8_t rom[0x8000];
+static uint8_t rip_rom[0x8000];
+static void make_rip_rom(uint8_t *rom) {
     static const uint8_t vblank[] = { 0xF5, 0xE5, 0xCD, 0x00, 0x03, 0xE1, 0xF1, 0xD9 };
     static const uint8_t entry[] = {
         0x31, 0xFE, 0xDF, 0x3E, 0x80, 0xE0, 0x26, 0x3E, 0xFF, 0xE0, 0x25, 0x3E, 0x77, 0xE0, 0x24,
@@ -944,7 +944,7 @@ static void test_rip(void) {
         0xFA, 0x03, 0xC0, 0x6F, 0xFA, 0x04, 0xC0, 0x67, 0x7E,
         0xE0, 0x13, 0xE0, 0x18, 0x3E, 0xF0, 0xE0, 0x12, 0xE0, 0x17, 0x3E, 0x85, 0xE0, 0x14, 0x3E, 0x86, 0xE0, 0x19,
         0x23, 0x7D, 0xEA, 0x00, 0xC0, 0x7C, 0xEA, 0x01, 0xC0, 0xC9 };
-    memset(rom, 0, sizeof rom);
+    memset(rom, 0, 0x8000);
     memcpy(rom + 0x40, (const uint8_t[]){ 0xC3, 0x80, 0x00 }, 3);
     memcpy(rom + 0x80, vblank, sizeof vblank);
     memcpy(rom + 0x100, (const uint8_t[]){ 0x00, 0xC3, 0x50, 0x01 }, 4);
@@ -957,8 +957,13 @@ static void test_rip(void) {
         rom[0x400 + 2 * i] = (uint8_t)at; rom[0x401 + 2 * i] = (uint8_t)(at >> 8);
         for (int k = 0; k < 20 + 4 * i; k++) rom[at + k] = (uint8_t)(1 + (k * (7 + 2 * i) + 31 * i) % 250);
     }
+}
+
+static void test_rip(void) {
+    uint8_t *rom = rip_rom;
     static GbSys g;
-    int n = gb_rip(&g, rom, sizeof rom, RATE, NULL, NULL), bank = 0, ids = 1;
+    make_rip_rom(rom);
+    int n = gb_rip(&g, rom, sizeof rip_rom, RATE, NULL, NULL), bank = 0, ids = 1;
     for (int i = 0; i < n; i++) ids &= gb_rip_id(&g, i, &bank) == i + 1 && bank == -1;
     CHECK(n == 4 && ids && gb_rip_music(&g) == 4, "rip: finds the 4 songs of a ROM (%d, %d music)", n, gb_rip_music(&g));
     CHECK(!strcmp(g.gbs.title, "TEST GAME"), "rip: title %s", g.gbs.title);
@@ -980,9 +985,37 @@ static void test_rip(void) {
     CHECK(sum[0] > 1000000 && sum[1] > 1000000, "rip: both songs sound");
     CHECK(looped == 2, "rip: loops are noticed");
     CHECK(notes[0] == 0x01 && notes[1] == 0xC1, "rip: each track plays its own song (%02X, %02X)", notes[0], notes[1]);
+
+    /* the same through a saved state */
+    static GbSys h;
+    void *state = malloc(gb_rip_state_size());
+    if (state) gb_rip_save(&g, state);
+    CHECK(state && gb_rip_load(&h, rom, sizeof rip_rom, RATE, state) == 0 && gb_rip_music(&h) == 4, "rip: state loads");
+    CHECK(gb_rip_load(&h, rom, sizeof rip_rom - 1, RATE, state) == -1, "rip: not with another ROM");
+    free(state);
+    static int16_t other[2 * RATE];
+    gb_sys_start_track(&g, 2); gb_sys_start_track(&h, 2);
+    gb_sys_run(&g, pcm, RATE); gb_sys_run(&h, other, RATE);
+    CHECK(!memcmp(pcm, other, sizeof pcm), "rip: and sounds the same");
+
+    /* as a .gbs: this game's player and start routine are in the first 1 KB */
+    size_t size = 0;
+    int kept = 0;
+    uint8_t *gbs = gb_rip_gbs(&g, 4, &size, &kept, NULL, NULL);
+    CHECK(gbs && kept == 4, "rip: all 4 songs as a .gbs (%d)", kept);
+    CHECK(gbs && gb_sys_load_gbs(&h, gbs, size, RATE) == 0 && h.gbs.tracks == 4 && !h.ripped && !strcmp(h.gbs.title, "TEST GAME"), "rip: which loads");
+    if (gbs) {
+        gb_sys_start_track(&h, 3);
+        gb_sys_run(&h, other, RATE);
+        long long loud = 0;
+        for (int i = 0; i < 2 * RATE; i++) loud += abs(other[i]);
+        CHECK(loud > 1000000 && h.wram[4] == 0x05 && h.wram[3] == 0xC0, "rip: and plays song 4");
+    }
+    free(gbs);
+    gb_sys_free(&h);
     gb_sys_free(&g);
-    for (size_t i = 0x150; i < sizeof rom; i++) rom[i] = 0xC9;
-    CHECK(gb_rip(&g, rom, sizeof rom, RATE, NULL, NULL) == 0, "rip: a ROM without music has none");
+    for (size_t i = 0x150; i < sizeof rip_rom; i++) rom[i] = 0xC9;
+    CHECK(gb_rip(&g, rom, sizeof rip_rom, RATE, NULL, NULL) == 0, "rip: a ROM without music has none");
     CHECK(gb_rip(&g, rom, 100, RATE, NULL, NULL) == -1, "rip: too short to be a ROM");
     gb_sys_free(&g);
 }
@@ -1014,6 +1047,11 @@ static void test_cartridges(void) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--example-hash")) return example_hash();
+    if (argc > 2 && !strcmp(argv[1], "--write-rom")) {      /* the made-up game, for the browser test */
+        FILE *f = fopen(argv[2], "wb");
+        make_rip_rom(rip_rom);
+        return !(f && fwrite(rip_rom, 1, sizeof rip_rom, f) == sizeof rip_rom && !fclose(f));
+    }
     int write_golden = argc > 1 && !strcmp(argv[1], "--write-golden");
     if (!write_golden) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();

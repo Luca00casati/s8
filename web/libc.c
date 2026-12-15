@@ -70,6 +70,17 @@ long strtol(const char *s, char **end, int base) {
     if (end) *end = (char *)(p == start ? s : p);
     return neg ? -v : v;
 }
+/* shell sort: short lists only */
+void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *)) {
+    char *b = base;
+    for (size_t gap = n / 2; gap; gap /= 2)
+        for (size_t i = gap; i < n; i++)
+            for (size_t j = i; j >= gap && cmp(b + (j - gap) * size, b + j * size) > 0; j -= gap)
+                for (size_t k = 0; k < size; k++) {
+                    char t = b[(j - gap) * size + k];
+                    b[(j - gap) * size + k] = b[j * size + k]; b[j * size + k] = t;
+                }
+}
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
 
 /* ---- arena: blocks carry their size (for realloc); free does nothing ---- */

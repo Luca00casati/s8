@@ -325,7 +325,10 @@ static int count_songs(Rip *x, const Trigger *t, int bank, const uint8_t *only, 
     return n;
 }
 
-static int by_score(const void *a, const void *b) { return ((const Trigger *)b)->score - ((const Trigger *)a)->score; }
+static int by_score(const void *a, const void *b) {
+    const Trigger *p = a, *q = b;
+    return p->score != q->score ? q->score - p->score : (p->at > q->at) - (p->at < q->at);   /* no ties: the same everywhere */
+}
 
 /* do two functions start the same things? (judged by the numbers b was called with) */
 static int same_songs(Rip *x, const Trigger *a, const Trigger *b) {
@@ -515,13 +518,23 @@ static int silence(Rip *x, const Trigger *t) {
 }
 
 /* ---------------- playing what was found ---------------- */
+/* let time pass with the CPU idle: all at once if the timer is off */
+static void idle(GbSys *s, uint32_t clocks) {
+    if (s->tac & 4 || s->double_speed) clocks = 4;
+    if (clocks <= 4) { s->cpu.clocks += 4; s->cpu.tick(s, 4); return; }
+    clocks &= ~3u;
+    s->cpu.clocks += clocks; s->real_clock += clocks;
+    s->div = (uint16_t)(s->div + clocks);
+    s->lcd_clock = (s->lcd_clock + clocks) % FRAME;
+}
+
 /* one step of a GbSys that plays a rip: the player once per period, and time
    passing in between */
 static void rip_step(GbSys *s) {
     struct GbRipped *p = s->ripped;
     GbCpu *c = &s->cpu;
     if (c->pc != RETURN_TO) { gb_cpu_step(c); return; }
-    if (s->real_clock < p->next) { c->clocks += 4; c->tick(s, 4); return; }
+    if (s->real_clock < p->next) { idle(s, (uint32_t)(p->next - s->real_clock)); return; }
     p->next += p->period;
     if (p->next < s->real_clock) p->next = s->real_clock;      /* the player took too long */
     s->lcd_clock = 144 * 456;
@@ -573,6 +586,34 @@ static void rip_start(GbSys *s, int track) {
     c->write(s, --c->sp, RETURN_TO >> 8);                      /* runs before the player's first call */
     c->write(s, --c->sp, RETURN_TO & 0xFF);
     c->pc = (uint16_t)t->at;
+}
+
+/* make s play p; takes p over unless it fails */
+static int install(GbSys *s, const uint8_t *rom, size_t size, int sample_rate, struct GbRipped *p) {
+    gb_sys_free(s);
+    if (gb_sys_load_rom(s, rom, size, sample_rate)) return -1;
+    s->seen = calloc(1, size / 8 + 1);
+    s->ripped = p;
+    memset(&s->gbs, 0, sizeof s->gbs);
+    for (int i = 0; i < 16; i++) {
+        uint8_t c = rom[0x134 + i];
+        if (c < 0x20 || c > 0x7E) break;
+        s->gbs.title[i] = (char)c;
+    }
+    s->gbs.tracks = p->n;
+    rip_start(s, 0);
+    return 0;
+}
+
+size_t gb_rip_state_size(void) { return sizeof(struct GbRipped); }
+void gb_rip_save(const GbSys *s, void *state) { if (s->ripped) memcpy(state, s->ripped, sizeof *s->ripped); }
+int gb_rip_load(GbSys *s, const uint8_t *rom, size_t size, int sample_rate, const void *state) {
+    struct GbRipped *p = malloc(sizeof *p);
+    if (!p) return -1;
+    memcpy(p, state, sizeof *p);
+    if (size == p->snap.rom_size && !install(s, rom, size, sample_rate, p)) return 0;
+    free(p);
+    return -1;
 }
 
 int gb_rip_music(const GbSys *s) { return s->ripped ? s->ripped->music : 0; }
@@ -673,19 +714,8 @@ static int rip(Rip *x, GbSys *s, int sample_rate) {
                 p->track[p->n].id = found[i].id; p->track[p->n].trig = found[i].trig; p->track[p->n++].bank = found[i].bank;
                 p->music += music;
             }
-        gb_sys_free(s);
-        gb_sys_load_rom(s, x->rom, x->g.rom_size, sample_rate);
-        s->seen = calloc(1, s->rom_size / 8 + 1);
-        s->ripped = p;
-        memset(&s->gbs, 0, sizeof s->gbs);
-        for (int i = 0; i < 16; i++) {
-            uint8_t c = x->rom[0x134 + i];
-            if (c < 0x20 || c > 0x7E) break;
-            s->gbs.title[i] = (char)c;
-        }
-        s->gbs.tracks = p->n;
-        rip_start(s, 0);
-        p = NULL;
+        if (install(s, x->rom, x->g.rom_size, sample_rate, p)) n = 0;
+        else p = NULL;
     }
     free(p); free(found);
     return n;
@@ -710,4 +740,285 @@ int gb_rip(GbSys *s, const uint8_t *rom, size_t size, int sample_rate,
     free(x->rom); free(x->code); free(x->known); free(x->now); free(x->got.at);
     free(x);
     return n;
+}
+
+/* ---------------- a .gbs of the result ---------------- */
+#define LOAD     0x400                /* .gbs files can't have the first 1 KB */
+#define TRACE_S  120                  /* follow each track this long, or until it loops */
+#define VERIFY_S 20
+#define MAX_LOG  4096
+
+typedef struct { int n; uint32_t at[MAX_LOG], note[MAX_LOG]; } Notes;
+typedef struct {
+    uint8_t (*read)(void *, uint16_t);
+    uint8_t *used;                    /* per ROM byte: 1 read, 2 an instruction starts here */
+    int cart_ram, rst;
+    GbSys *s;
+    Notes *notes;
+} Watch;
+
+static void watch_sound(void *user, uint16_t a, uint8_t v) {
+    Watch *w = user;
+    Notes *l = w->notes;
+    int r = a - 0xFF10;
+    if ((r != 4 && r != 9 && r != 14 && r != 19) || !(v & 0x80) || l->n == MAX_LOG) return;
+    l->at[l->n] = (uint32_t)(w->s->real_clock / (FRAME / 4));
+    l->note[l->n++] = (uint32_t)(r << 16 | (v & 7) << 8 | w->s->io[(a & 0x7F) - 1]);
+}
+
+static uint8_t watch_read(void *user, uint16_t a) {
+    GbSys *s = user;
+    Watch *w = s->sound_user;
+    if (a < 0x8000 && rom_at(s, a) < s->rom_size) w->used[rom_at(s, a)] |= 1;
+    else if (a >= 0xA000 && a < 0xC000) w->cart_ram = 1;
+    return w->read(user, a);
+}
+
+/* play a track without sound, logging its notes; w->used: also what it uses */
+static void watch_track(GbSys *s, Watch *w, int track, int seconds) {
+    gb_sys_start_track(s, track);
+    w->s = s; w->notes->n = 0;
+    s->sound_write = watch_sound; s->sound_user = w;
+    if (w->used) { w->read = s->cpu.read; s->cpu.read = watch_read; }
+    while (s->real_clock < (uint64_t)seconds * GB_CPU_HZ) {
+        uint16_t pc = s->cpu.pc;
+        if (w->used && pc < 0x8000 && !s->cpu.halted) {
+            uint8_t op = s->rom[rom_at(s, pc) % s->rom_size];
+            w->used[rom_at(s, pc) % s->rom_size] |= 2;
+            if ((op & 0xC7) == 0xC7) w->rst = 1;
+        }
+        uint32_t left = (144 * 456 + FRAME - s->lcd_clock) % FRAME;
+        if (s->rip_step) s->rip_step(s);
+        else if (s->cpu.halted && !(s->io[0x0F] & s->ie & 0x1F) && left > 8) idle(s, left - 4);
+        else gb_cpu_step(&s->cpu);
+        if (w->used && gb_sys_looped(s)) break;
+    }
+    s->sound_write = NULL; s->sound_user = NULL;
+}
+
+/* the same notes at the same times, from the first one on? (a frame of slack) */
+static int same_notes(const Notes *a, const Notes *b) {
+    int n = a->n < b->n ? a->n : b->n, max = a->n > b->n ? a->n : b->n, same = 0;
+    for (int i = 0; i < n; i++) {
+        int d = (int)(a->at[i] - a->at[0]) - (int)(b->at[i] - b->at[0]);
+        same += a->note[i] == b->note[i] && d >= -4 && d <= 4;
+    }
+    return n && same * 100 >= max * 95;
+}
+
+typedef struct { uint8_t *p; int n; } Code;
+static void put(Code *c, int v) { c->p[c->n++] = (uint8_t)v; }
+static void put16(Code *c, int op, int v) { put(c, op); put(c, v & 0xFF); put(c, v >> 8 & 0xFF); }
+static void put_bank(Code *c, int bank) { if (bank) { put(c, 0x3E); put(c, bank); put16(c, 0xEA, 0x2000); } }
+static void put_regs(Code *c, const uint8_t *r, int id) {      /* id: A is in B already */
+    if (id) put(c, 0x0E), put(c, r[1]);                        /* LD C,flags */
+    else put16(c, 0x01, r[0] << 8 | r[1]);
+    put(c, 0xC5); put(c, 0xF1);                                /* PUSH BC; POP AF: the flags; */
+    put(c, 0x78);                                              /* LD A,B: libgme loses A there */
+    put16(c, 0x01, r[2] << 8 | r[3]); put16(c, 0x11, r[4] << 8 | r[5]); put16(c, 0x21, r[6] << 8 | r[7]);
+}
+
+/* a piece of memory for the driver to restore: address, length, bytes */
+static void segment(Code *c, GbSys *g, uint8_t (*read)(void *, uint16_t), int from, int to) {
+    if (to <= from) return;
+    put(c, from & 0xFF); put(c, from >> 8); put(c, (to - from) & 0xFF); put(c, (to - from) >> 8);
+    for (int a = from; a < to; a++) {
+        int v = a >= 0xFF10 && a < 0xFF40 ? g->io[a & 0x7F] : read(g, (uint16_t)a);
+        put(c, a == 0xFF14 || a == 0xFF19 || a == 0xFF1E || a == 0xFF23 ? v & 0x7F : v);   /* no notes */
+    }
+}
+static void memory(Code *c, GbSys *g, uint8_t (*read)(void *, uint16_t), int from, int to) {
+    int sp = g->cpu.sp, lo = sp - 48;                          /* not over the driver's own stack */
+    if (sp <= from || lo >= to) { segment(c, g, read, from, to); return; }
+    segment(c, g, read, from, lo);
+    segment(c, g, read, sp, to);
+}
+
+static int target(int a, int moved) { return (a & 0xFFFF) < LOAD ? (a & 0xFFFF) + moved : a & 0xFFFF; }
+static int own_bank(int key, int bank) { return (key & 0xFFFF) >= 0x4000 && (key & 0xFFFF) < 0x8000 ? key >> 16 : bank; }
+
+/* the file, with the tracks listed in `list`; NULL if there's no room */
+static uint8_t *build_gbs(GbSys *s, const Watch *w, const int *list, int n, size_t *size) {
+    const struct GbRipped *p = s->ripped;
+    const uint8_t *used = w->used;
+    int banks = (int)(s->rom_size / 0x4000), top = 0, data[2] = { 0, 0 }, need = w->cart_ram ? 2 : 1;
+    uint8_t in_use[256] = { 1 };
+    if (banks > 256) banks = 256;
+    for (int b = 1; b < banks; b++)
+        for (int i = 0; i < 0x4000 && !in_use[b]; i++) in_use[b] = used[b * 0x4000 + i] != 0;
+    for (int i = 0; i < n; i++) {                              /* banks that are selected, if only for show */
+        const Trigger *t = &p->trig[p->track[list[i]].trig];
+        if (t->call && own_bank(t->at, t->bank) < banks) in_use[own_bank(t->at, t->bank)] = 1;
+    }
+    if (own_bank(p->player, p->rbank) < banks) in_use[own_bank(p->player, p->rbank)] = 1;
+    for (int b = 0; b < banks; b++) if (in_use[b]) top = b;
+    for (int k = 0, b = 1; k < need; b++) {                    /* for the memory: unused banks */
+        if (b > 255) return NULL;
+        if (b < banks && in_use[b]) continue;
+        data[k++] = b;
+        if (b > top) top = b;
+    }
+
+    int low = 0;                                               /* is there code in the first 1 KB? */
+    for (int a = 0x40; a < LOAD; a++) low |= used[a];
+    for (int k = 0; k < 4; k++) low |= p->trig[k].call && (p->trig[k].at & 0xFFFF) < LOAD;
+    low |= p->player < LOAD;
+    for (int a = LOAD; w->rst && a < LOAD + 0x40; a++) if (used[a]) return NULL;    /* RST n goes there */
+    int room = 320 + (low ? LOAD : 0), best = 0, len = 0, hole = 0;
+    for (int a = LOAD + 0x40; a <= 0x4000; a++) {
+        if (a < 0x4000 && !used[a]) { len++; continue; }
+        if (len > best) { best = len; hole = a - len; }
+        len = 0;
+    }
+    if (best < room + 32) return NULL;
+    hole += (best - room) / 2;                                 /* clear of what is used on either side */
+
+    size_t body = (size_t)(top + 1) * 0x4000;
+    uint8_t *out = calloc(1, body + 0x70);
+    if (!out) return NULL;
+    uint8_t *rom = out + 0x70 - LOAD;                          /* rom[a]: what the file puts at a >= LOAD */
+    for (int b = 0; b < banks && b <= top; b++) {
+        if (!in_use[b]) continue;
+        size_t from = b ? (size_t)b * 0x4000 : LOAD;
+        memcpy(rom + from, s->rom + from, (size_t)(b + 1) * 0x4000 - from);
+    }
+    if (w->rst) memcpy(rom + LOAD, s->rom, 0x40);
+    int moved = hole + 320;
+    if (low) memcpy(rom + moved, s->rom, LOAD);
+    for (size_t i = 0; low && i + 2 < s->rom_size; i++) {      /* calls and jumps into the moved part */
+        if (!(used[i] & 2)) continue;
+        uint8_t op = s->rom[i];
+        int to = s->rom[i + 1] | s->rom[i + 2] << 8;
+        if ((op != 0xC3 && op != 0xCD && (op & 0xE7) != 0xC2 && (op & 0xE7) != 0xC4) || to >= LOAD) continue;
+        size_t at = i < LOAD ? i + (size_t)moved : i;
+        rom[at + 1] = (uint8_t)(to + moved); rom[at + 2] = (uint8_t)((to + moved) >> 8);
+    }
+
+    /* the data banks: a table of tracks, then the memory */
+    GbSys *g = malloc(sizeof *g);
+    if (!g) { free(out); return NULL; }
+    *g = p->snap;
+    g->rom = s->rom;
+    uint8_t (*read)(void *, uint16_t) = p->snap.cpu.read;
+    Code d = { rom + data[0] * 0x4000, 0 };
+    for (int i = 0; i < n; i++) {
+        put(&d, p->track[list[i]].id); put(&d, p->track[list[i]].trig); put(&d, p->track[list[i]].bank);
+    }
+    d.n = 0x300;
+    segment(&d, g, read, 0xFF30, 0xFF40);
+    segment(&d, g, read, 0xFF10, 0xFF26);
+    memory(&d, g, read, 0xC000, 0xE000);
+    memory(&d, g, read, 0xFF80, 0xFFFF);
+    if (need == 2) {
+        Code e = { rom + data[1] * 0x4000, 0x300 };
+        memory(&e, g, read, 0xA000, 0xC000);
+    }
+    int sp = g->cpu.sp;
+    free(g);
+
+    /* the driver */
+    Code c = { rom + hole, 0 };
+    static const uint8_t COPY[] = {                            /* A = bank: restore its memory */
+        0xEA, 0x00, 0x20, 0x21, 0x00, 0x43,                    /* LD (2000),A; LD HL,4300 */
+        0x2A, 0x5F, 0x2A, 0x57, 0xB7, 0xC8, 0x2A, 0x4F, 0x2A, 0x47,   /* DE = to (0: done), BC = length */
+        0x2A, 0x12, 0x13, 0x0B, 0x78, 0xB1, 0x20, 0xF8, 0x18, 0xEC };
+    int copy = hole, init, play;
+    for (size_t i = 0; i < sizeof COPY; i++) put(&c, COPY[i]);
+    init = hole + c.n;
+    put(&c, 0xF5);                                             /* PUSH AF: the track */
+    put(&c, 0x3E); put(&c, 0x80); put(&c, 0xE0); put(&c, 0x26);       /* sound on */
+    for (int k = need - 1; k >= 0; k--) { put(&c, 0x3E); put(&c, data[k]); put16(&c, 0xCD, copy); }
+    put(&c, 0xF1); put(&c, 0x5F); put(&c, 0x16); put(&c, 0);   /* POP AF; DE = track */
+    put16(&c, 0x21, 0x4000); put(&c, 0x19); put(&c, 0x19); put(&c, 0x19);
+    put(&c, 0x2A); put(&c, 0x47); put(&c, 0x2A); put(&c, 0x4F); put(&c, 0x7E);     /* B = number, C = way, A = bank */
+    if (p->bank_var >= 0) put16(&c, 0xEA, p->bank_var);
+    put(&c, 0xAF); put(&c, 0xE0); put(&c, 0x0F);               /* no interrupt waiting */
+    int ways = 0;
+    for (int i = 0; i < n; i++) if (p->track[list[i]].trig >= ways) ways = p->track[list[i]].trig + 1;
+    for (int k = 0; k < ways; k++) {
+        const Trigger *t = &p->trig[k];
+        put(&c, 0x79); put(&c, 0xFE); put(&c, k); put(&c, 0x20);      /* LD A,C; CP k; JR NZ,next */
+        int jr = c.n;
+        put(&c, 0);
+        if (t->call) {
+            put_bank(&c, own_bank(t->at, t->bank));
+            put_regs(&c, t->r, 1);
+            put16(&c, 0xC3, target(t->at, moved));
+        } else { put(&c, 0x78); put16(&c, 0xEA, t->at); put(&c, 0xC9); }
+        c.p[jr] = (uint8_t)(c.n - jr - 1);
+    }
+    put(&c, 0xC9);
+    play = hole + c.n;
+    put_bank(&c, own_bank(p->player, p->rbank));
+    put_regs(&c, p->r, 0);
+    put16(&c, 0xC3, target(p->player, moved));
+
+    memcpy(out, "GBS\x01", 4);
+    out[4] = (uint8_t)n; out[5] = 1;
+    const int words[4] = { LOAD, init, play, sp };
+    for (int i = 0; i < 4; i++) { out[6 + 2 * i] = (uint8_t)words[i]; out[7 + 2 * i] = (uint8_t)(words[i] >> 8); }
+    if (p->period != FRAME) {                                  /* not once a frame: the timer, as close as it gets */
+        static const int DIV[4] = { 1024, 16, 64, 256 };
+        uint32_t best_off = ~0u;
+        for (int k = 0; k < 4; k++) {
+            int ticks = (int)((p->period + (uint32_t)DIV[k] / 2) / (uint32_t)DIV[k]);
+            if (ticks < 1 || ticks > 256) continue;
+            uint32_t got = (uint32_t)(ticks * DIV[k]), off = got > p->period ? got - p->period : p->period - got;
+            if (off < best_off) { best_off = off; out[14] = (uint8_t)(256 - ticks); out[15] = (uint8_t)(4 | k); }
+        }
+    }
+    memcpy(out + 0x10, s->gbs.title, 32);
+    *size = body + 0x70 - LOAD;
+    return out;
+}
+
+uint8_t *gb_rip_gbs(GbSys *s, int tracks, size_t *size, int *kept,
+                    void (*log)(void *, const char *), void *user) {
+    struct GbRipped *p = s->ripped;
+    if (kept) *kept = 0;
+    if (!p) return NULL;
+    if (tracks > p->n) tracks = p->n;
+    if (tracks > 255) tracks = 255;
+    int list[255], n = 0, good = 0, player = p->player;
+    char line[160];
+    uint8_t *out = NULL;
+    Watch w;
+    memset(&w, 0, sizeof w);
+    Notes *a = malloc(sizeof *a), *b = malloc(sizeof *b);
+    GbSys *g = calloc(1, sizeof *g);
+    w.used = calloc(1, s->rom_size);
+    if (a && b && g && w.used && tracks > 0) {
+        /* an interrupt vector that only jumps on: skip it */
+        for (int k = 0; k < 4 && p->player < 0x100 && s->rom[p->player] == 0xC3; k++) {
+            int to = s->rom[p->player + 1] | s->rom[p->player + 2] << 8;
+            if (to >= 0x4000) break;
+            p->player = to;
+        }
+        w.notes = a;
+        for (int i = 0; i < tracks; i++) { watch_track(s, &w, i, TRACE_S); list[n++] = i; }
+        out = build_gbs(s, &w, list, n, size);
+        if (!out && log) log(user, "no room in this ROM for a .gbs driver");
+        if (out && gb_sys_load_gbs(g, out, *size, 8000) == 0) {
+            uint8_t *used = w.used;
+            w.used = NULL;                                     /* only listen */
+            for (int i = 0; i < n; i++) {
+                w.notes = a; watch_track(s, &w, i, VERIFY_S);
+                w.notes = b; watch_track(g, &w, i, VERIFY_S);
+                if (same_notes(a, b)) { list[good++] = i; continue; }
+                snprintf(line, sizeof line, "track %d doesn't play the same as a .gbs: left out", i + 1);
+                if (log) log(user, line);
+            }
+            w.used = used;
+        }
+        if (good < n) {
+            free(out);
+            out = good ? build_gbs(s, &w, list, good, size) : NULL;
+        }
+        p->player = player;
+        rip_start(s, 0);
+    }
+    if (g) gb_sys_free(g);
+    free(a); free(b); free(g); free(w.used);
+    if (kept) *kept = out ? good : 0;
+    return out;
 }

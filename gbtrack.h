@@ -54,7 +54,7 @@ extern "C" {
 #define S8_VERSION_MAJOR 0
 #define S8_VERSION_MINOR 2
 #define S8_VERSION_PATCH 0
-#define S8_VERSION "0.2.0"
+#define S8_VERSION "0.3.0"
 /* Version of the linked library (compare with S8_VERSION from the header). */
 const char *gbt_version(void);
 

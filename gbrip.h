@@ -32,6 +32,21 @@ int gb_rip(GbSys *s, const uint8_t *rom, size_t size, int sample_rate,
 int gb_rip_music(const GbSys *s);
 int gb_rip_id(const GbSys *s, int track, int *bank);
 
+/* Make a .gbs file of the first `tracks` tracks (at most 255): the game's
+ * banks with sound code and data, its memory as the player needs it, and a
+ * small driver. Every track is then played back and compared note by note;
+ * those that differ are left out. Returns the file (malloc'd, *size bytes)
+ * and sets *kept to its number of tracks, or NULL if it can't be done. */
+uint8_t *gb_rip_gbs(GbSys *s, int tracks, size_t *size, int *kept,
+                    void (*log)(void *user, const char *line), void *user);
+
+/* Hand a finished search to another GbSys of the same build (the browser
+ * player searches in one thread and plays in another). gb_rip_save() copies
+ * gb_rip_state_size() bytes; gb_rip_load() needs the same ROM, returns 0 or -1. */
+size_t gb_rip_state_size(void);
+void   gb_rip_save(const GbSys *s, void *state);
+int    gb_rip_load(GbSys *s, const uint8_t *rom, size_t size, int sample_rate, const void *state);
+
 #ifdef __cplusplus
 }
 #endif

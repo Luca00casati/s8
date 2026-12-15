@@ -16,6 +16,7 @@
  *                                           -s seconds, default: entry length
  *                                           or 120)
  *   ... -o FOLDER/                          render every track into a folder
+ *   ./gbs GAME.gb -o out.gbs                make a .gbs file of the game's music
  *   --effects                               GAME.gb: the sound effects too
  *   --cgb                                   run as a Game Boy Color
  *   --cgb-filter                            use Pan Docs' CGB output filter (much
@@ -394,7 +395,7 @@ static int write_all(const char *dir, int seconds) {
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: gbs FILE.gbs|GAME.gb|LIST.m3u|FOLDER [track|entry] [-o out.wav|FOLDER/ [-s seconds]]\n"
+    fprintf(stderr, "usage: gbs FILE.gbs|GAME.gb|LIST.m3u|FOLDER [track|entry] [-o out.wav|FOLDER/|out.gbs [-s seconds]]\n"
                     "           [--effects] [--cgb] [--cgb-filter]\n"
                     "           [--tone raw|player|speaker] [--lowcut HZ] [--highcut HZ]\n");
     return 2;
@@ -514,6 +515,24 @@ int main(int argc, char **argv) {
     }
 play:
 
+    if (wav && strlen(wav) > 4 && !strcasecmp(wav + strlen(wav) - 4, ".gbs")) {
+        size_t size = 0;
+        int kept = 0, ok = 0;
+        if (!sys.ripped) { fprintf(stderr, "only a game's ROM (.gb) can be made into a .gbs\n"); return 1; }
+        fprintf(stderr, "making a .gbs and checking every track...\n");
+        uint8_t *gbs = gb_rip_gbs(&sys, n_entries, &size, &kept, rip_log, NULL);
+        if (!gbs) fprintf(stderr, "this game's music can't be made into a .gbs (-o FOLDER/ makes .wav files)\n");
+        else {
+            FILE *f = fopen(wav, "wb");
+            ok = f && fwrite(gbs, 1, size, f) == size;
+            if (f && fclose(f)) ok = 0;
+            if (ok) printf("wrote %s: %d of %d tracks, %d KB\n", wav, kept, n_entries, (int)((size + 1023) / 1024));
+            else perror(wav);
+        }
+        free(gbs);
+        gb_sys_free(&sys);
+        return ok ? 0 : 1;
+    }
     if (wav) {                                   /* offline: one entry, or all into a folder */
         size_t wl = strlen(wav);
         int dir = (wl && (wav[wl - 1] == '/' || wav[wl - 1] == '\\')) || (stat(wav, &stt) == 0 && S_ISDIR(stt.st_mode));

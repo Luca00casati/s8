@@ -1,7 +1,7 @@
 // tests/browser/page_test.js - the browser player (web/) in a real Firefox:
 // clicks the buttons a person would and checks that the page plays.
 //
-//   ./nob web && (cd tests/browser && npm ci) && node tests/browser/page_test.js
+//   ./nob test && ./nob web && (cd tests/browser && npm ci) && node tests/browser/page_test.js
 //
 // Uses the installed Firefox (no browser download); FIREFOX=path overrides.
 // Firefox only runs audio with an output device: on a machine without one,
@@ -110,6 +110,23 @@ async function main() {
     await until("the track list works", s => s.track === 0 && s.peak > 0.02);
 
     await until("a tune that loops ends and goes on to the next", s => s.track === 1, 30000);
+
+    // a game's ROM (made up, by the native tests)
+    const game = path.join(tmp, "game.gb");
+    require("child_process").execFileSync(path.join(__dirname, "../run_tests"), ["--write-rom", game]);
+    await choose("game.gb", fs.readFileSync(game));
+    check(await page.waitForSelector("#busy", { visible: true }).then(() => true, () => false), "a ROM: the page says it's searching");
+    await until("its music is found and plays", s => s.title === "TEST GAME" && s.playing && s.peak > 0.02, 120000);
+    check(await page.evaluate(() => $("tracks").length === 4 && $("tracks").options[3].text === "4: Song $04" && $("busy").hidden), "four songs, with the game's numbers");
+    await page.select("#tracks", "3");
+    await until("the last one plays", s => s.track === 3 && s.frames > 0 && s.peak > 0.02);
+    await choose("slow.gb", fs.readFileSync(game));
+    await page.waitForSelector("#busy", { visible: true });
+    await choose("tiny.gbs", tinyGbs());
+    await until("another file stops a search", s => s.title === "Tiny test" && s.playing);
+    check(await page.evaluate(() => $("busy").hidden && ripper === null), "which is gone");
+    await choose("junk.gb", Buffer.alloc(40000));
+    await until("a ROM without music is an error message", s => /no music found/.test(s.err), 120000);
 
     const dropOn = (where, files) => page.evaluate((where, files) => {
       const d = new DataTransfer();

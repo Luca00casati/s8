@@ -97,7 +97,7 @@ jobs:
           (cd tests/browser && npm ci)
           node tests/browser/page_test.js
           mkdir site
-          cp web/index.html web/worklet.js web/s8.wasm web/first_song.s8 site/
+          cp web/index.html web/worklet.js web/rip.js web/s8.wasm web/first_song.s8 site/
 
       - uses: actions/upload-pages-artifact@v5
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

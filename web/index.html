@@ -28,6 +28,7 @@
   #time { margin-left: auto; font-variant-numeric: tabular-nums; }
   canvas { width: 100%; height: 120px; margin-top: 16px; border-radius: 8px; background: var(--soft); display: block; }
   #note { color: var(--mid); margin-top: 8px; min-height: 1.5em; overflow-wrap: anywhere; }
+  #busy { margin-top: 12px; }
   #err { color: #b00020; margin-top: 12px; min-height: 1.5em; }
   footer { margin-top: 32px; color: var(--mid); font-size: 13px; }
   a { color: inherit; }
@@ -41,11 +42,12 @@
   <p id="linked" hidden><button id="playlink"></button></p>
 
   <div id="drop">
-    <p style="margin:0 0 12px">Drop a <b>.s8</b> song, a <b>.gbs</b> file or a <b>.vgm</b>/<b>.vgz</b> log here</p>
+    <p style="margin:0 0 12px">Drop a <b>.s8</b> song, a <b>.gbs</b> file, a <b>.vgm</b>/<b>.vgz</b> log or a game's <b>.gb</b> ROM here</p>
     <label class="btn" for="file">Choose a file</label>
-    <input id="file" type="file" accept=".s8,.gbs,.vgm,.vgz">
+    <input id="file" type="file" accept=".s8,.gbs,.vgm,.vgz,.gb,.gbc">
     <button class="ghost" id="example">Play the example song</button>
   </div>
+  <div id="busy" role="status" hidden></div>
   <div id="err" role="alert"></div>
 
   <section id="now" aria-live="polite">
@@ -119,7 +121,7 @@ function showSong(song) {
   $("sub").textContent = info.slice(1).join(" · ");
   const sel = $("tracks");
   sel.innerHTML = "";
-  for (let i = 0; i < tracks; i++) sel.add(new Option(tracks > 1 ? "Track " + (i + 1) + " of " + tracks : "Track 1", i));
+  for (let i = 0; i < tracks; i++) sel.add(new Option(song.names[i] ? (i + 1) + ": " + song.names[i] : tracks > 1 ? "Track " + (i + 1) + " of " + tracks : "Track 1", i));
   sel.value = song.track;                           /* a .gbs names its first track */
   for (const id of ["prev", "next", "tracks"]) $(id).disabled = tracks < 2;
   $("now").style.display = "block";
@@ -133,18 +135,48 @@ function showState(s) {
   $("time").textContent = Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
 }
 
+/* a game's ROM: look for its music in a worker (rip.js), which can take a minute */
+let ripper = null;
+function stopRip() {
+  if (!ripper) return;
+  ripper.worker.terminate(); clearInterval(ripper.timer);
+  ripper = null;
+  $("busy").hidden = true;
+}
+async function rip(bytes, name) {
+  const worker = new Worker("rip.js"), from = Date.now();
+  const tell = () => { $("busy").textContent = "Looking for the music in " + name + ": " +
+    Math.round((Date.now() - from) / 1000) + " s. It can take a minute or two."; };
+  const me = ripper = { worker, timer: setInterval(tell, 1000) };
+  tell();
+  $("busy").hidden = false;
+  try {
+    return await new Promise(async (found, failed) => {
+      worker.onmessage = ({ data: m }) => m.error ? failed(new Error(name + ": " + m.error)) : found(m.state);
+      worker.onerror = e => failed(new Error(name + ": the search stopped (" + (e.message || "rip.js not found?") + ")"));
+      worker.postMessage({ wasm: await wasm, bytes });
+    });
+  } finally { if (ripper === me) stopRip(); }
+}
+
+let loads = 0;                                      /* a newer file wins over a slow one */
 async function load(getBytes, name, url, track) {
+  const mine = ++loads;
+  stopRip();
   $("err").textContent = $("note").textContent = "";
   try {
     await audio();
     const bytes = new Uint8Array(await getBytes());
+    if (mine !== loads) return;
+    const found = /\.gbc?$/i.test(name) ? await rip(bytes, name) : null;
+    if (mine !== loads) return;
     source = { name, bytes, url };
     $("share").hidden = !url && !/\.s8$/i.test(name);
-    node.port.postMessage({ open: bytes, name });
+    node.port.postMessage({ open: bytes, name, rip: found });
     if (track > 0) node.port.postMessage({ track });
     $("linked").hidden = true;
     history.replaceState(null, "", location.pathname);     /* the address was for another song */
-  } catch (err) { showError(err); }
+  } catch (err) { if (mine === loads) showError(err); }
 }
 
 /* ---- links: ?song=URL[&track=N] opens a file from the web; #name=N&data=D

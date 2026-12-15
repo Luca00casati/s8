@@ -8,4 +8,5 @@ void  free(void *p);
 long  strtol(const char *s, char **end, int base);
 int   atoi(const char *s);
 int   abs(int x);
+void  qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
 #endif

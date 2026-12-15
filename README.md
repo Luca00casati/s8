@@ -177,8 +177,11 @@ libm. Editing a synth overwrites its 16 waves.
 **<https://luca00casati.github.io/s8/>**, updated on every push to main.
 
 The player also runs in a web page: `.s8` songs, `.gbs` files (with track
-selection; a track that loops forever ends after its music has repeated once) and `.vgm`/`.vgz` logs, dropped onto the page or
-picked from disk. Files never leave the browser.
+selection; a track that loops forever ends after its music has repeated once),
+`.vgm`/`.vgz` logs and game ROMs (`.gb`), dropped onto the page or
+picked from disk. Files never leave the browser. The music in a ROM is searched
+for in the background (`web/rip.js`, a worker), in a minute or so; effects are
+left out.
 
 ```sh
 ./nob web                                  # web/s8.wasm, plus the example song
@@ -257,6 +260,7 @@ the same in libgme as in `./gbs` (timing identical, level within 3%).
 ./gbs list.m3u 4 -o t4.wav          # render entry 4 with its length and fade
 ./gbs game.gb                       # find the music in a game's ROM and play it
 ./gbs game.gb -o music/             # ... or render all of it, a .wav per song
+./gbs game.gb -o game.gbs           # ... or make a .gbs file of it
 ./gbs song.vgz                      # a VGM log: once, one more loop, then fade
 ```
 
@@ -304,6 +308,13 @@ are named by the game's own numbers (`Song $C3 bank 31`).
 
 `-o FOLDER/` renders every track (this works for `.gbs` and playlists too).
 Without a known length, a track fades once it has gone round its loop twice.
+
+`-o game.gbs` makes a `.gbs` file that other players can play: the banks with
+sound code and data, the memory the player needs, and a small driver. Each
+track is played back from it and compared with the game's, note by note;
+tracks that differ are left out. The three games below came out complete
+(80 to 512 KB), and play in libgme too. Such a file contains the game's code
+and music: it's for your own use, like the ROM.
 
 It was tried on three games: Pokemon Blue, Kirby's Pinball Land and Super
 Mario Land 2. In Pokemon Blue, 50 of the 51 tracks of a `.gbs` rip came out

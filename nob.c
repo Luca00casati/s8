@@ -311,8 +311,8 @@ static bool web(Cmd *cmd) {
     const char *clang = getenv("CLANG");
     cmd_append(cmd, clang && *clang ? clang : "clang", "--target=wasm32", "-std=c99", "-O2",
                "-Wall", "-Wextra", "-ffp-contract=off", "-ffreestanding", "-nostdlib", "-nostdlibinc",
-               "-Iweb/libc", "-Wl,--no-entry", "-Wl,--strip-all", "-o", "web/s8.wasm",
-               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbcpu.c", "gbsys.c",
+               "-Iweb/libc", "-Wl,--no-entry", "-Wl,--strip-all", "-Wl,-z,stack-size=1048576", "-o", "web/s8.wasm",
+               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbcpu.c", "gbsys.c", "gbrip.c",
                "vgm.c", "inflate.c", "gbtsynth.c");
     if (!cmd_run(cmd)) return false;
     return copy_file("examples/first_song.s8", "web/first_song.s8");

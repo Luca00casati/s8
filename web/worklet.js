@@ -2,6 +2,7 @@
 // (s8.wasm) and renders 128 frames at a time, so a busy page cannot make
 // the sound stutter. index.html sends it commands:
 //   {open: Uint8Array, name}   {track: n}   {playing: bool}
+// (with a game's ROM, open also has rip: what rip.js found in it)
 // and it answers with {ready}, {opened}, {error} and, about 20 times a
 // second, {state: {playing, track, frames}}.
 "use strict";
@@ -33,7 +34,7 @@ class S8Player extends AudioWorkletProcessor {
   }
 
   command(m) {
-    if (m.open) this.open(m.open, m.name);
+    if (m.open) this.open(m.open, m.name, m.rip);
     else if (!this.kind) return;
     else if (m.track !== undefined) this.go(m.track);
     else if (m.playing !== undefined) { this.playing = m.playing; this.report(); }
@@ -46,17 +47,19 @@ class S8Player extends AudioWorkletProcessor {
     return s;
   }
 
-  open(bytes, name) {
+  open(bytes, name, rip) {
     const w = this.wasm;
-    const p = w.s8_input(bytes.length);     // call first: memory may grow, which detaches .buffer
+    const p = w.s8_input(bytes.length + (rip ? rip.length : 0));     // call first: memory may grow, which detaches .buffer
     if (!p) throw new Error(name + ": the file is too big");
     new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes);
-    const n = w.s8_open(bytes.length, sampleRate);
+    if (rip) new Uint8Array(w.memory.buffer, p + bytes.length, rip.length).set(rip);
+    const n = rip ? w.s8_open_rom(bytes.length, sampleRate) : w.s8_open(bytes.length, sampleRate);
     if (n < 0) throw new Error(name + ": " + this.str(w.s8_error()));
     this.kind = w.s8_kind(); this.tracks = n; this.frames = 0; this.fadeAt = LENGTH;
     this.track = w.s8_current();            // a .gbs names its first track
     this.playing = true;
-    this.port.postMessage({ opened: { name, tracks: n, track: this.track, info: [0, 1, 2].map(i => this.str(w.s8_info(i))) } });
+    const names = rip ? Array.from({ length: n }, (_, i) => this.str(w.s8_track_name(i))) : [];
+    this.port.postMessage({ opened: { name, names, tracks: n, track: this.track, info: [0, 1, 2].map(i => this.str(w.s8_info(i))) } });
     this.report();
   }
 

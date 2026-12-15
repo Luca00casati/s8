@@ -74,7 +74,7 @@ jobs:
           ./nob web
           test "$(./tests/run_tests --example-hash)" = "$(node tests/web_check.js)"
           name="s8-${VERSION}-web"
-          mkdir -p "$name" && cp web/index.html web/worklet.js web/s8.wasm web/first_song.s8 "$name/"
+          mkdir -p "$name" && cp web/index.html web/worklet.js web/rip.js web/s8.wasm web/first_song.s8 "$name/"
           zip -r "$name.zip" "$name"
       - uses: actions/upload-artifact@v7
         with:

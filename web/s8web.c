@@ -1,8 +1,9 @@
 /* web/s8web.c - the s8 player for the browser: open a .s8 song, a .gbs
- * file or a .vgm/.vgz log from bytes, render stereo PCM. Built with plain
+ * file, a .vgm/.vgz log or a game's ROM from bytes, render stereo PCM. Built with plain
  * clang for wasm32 (./nob web); index.html drives it. */
 #include "../gbtrack.h"
 #include "../gbsys.h"
+#include "../gbrip.h"
 #include "../vgm.h"
 #include "../inflate.h"
 #include <string.h>
@@ -65,6 +66,43 @@ EXPORT(s8_open) int s8_open(int n, int sample_rate) {
     gbt_init(&player, &song, rate);
     gbt_play(&player, 0);
     return 1;
+}
+
+/* A ROM takes two steps, in two instances of this module. 1. A worker finds
+   the music: returns the number of tracks, 0 for none, -1 if it's no ROM... */
+EXPORT(s8_rip) int s8_rip(int n) {
+    memset(&sys, 0, sizeof sys);
+    return input && n > 0 ? gb_rip(&sys, input, (size_t)n, rate, NULL, NULL) : -1;
+}
+EXPORT(s8_rip_state_size) int s8_rip_state_size(void) { return (int)gb_rip_state_size(); }
+EXPORT(s8_rip_state) void *s8_rip_state(void) {
+    void *state = malloc(gb_rip_state_size());
+    if (state) gb_rip_save(&sys, state);
+    return state;
+}
+/* ...2. the player opens the ROM (n bytes), followed by that state. Only the
+   music: the sound effects would be hundreds of tracks. */
+EXPORT(s8_open_rom) int s8_open_rom(int n, int sample_rate) {
+    rate = sample_rate > 8000 && sample_rate <= 192000 ? sample_rate : 44100;
+    err[0] = 0;
+    for (int i = 0; i < 3; i++) info[i][0] = 0;
+    memset(&sys, 0, sizeof sys);
+    if (!input || gb_rip_load(&sys, input, (size_t)n, rate, input + n)) { snprintf(err, sizeof err, "can't open this ROM"); return -1; }
+    if (gb_rip_music(&sys)) sys.gbs.tracks = gb_rip_music(&sys);
+    kind = K_GBS;
+    copy_info(info[0], sys.gbs.title);
+    track = 0;
+    quiet = 0;
+    return sys.gbs.tracks;
+}
+/* the game's own number for a track of a ROM, with its bank; else "" */
+EXPORT(s8_track_name) const char *s8_track_name(int t) {
+    static char name[40];
+    int bank = -1, id = kind == K_GBS ? gb_rip_id(&sys, t, &bank) : -1;
+    name[0] = 0;
+    if (id >= 0 && bank >= 0) snprintf(name, sizeof name, "Song $%02X bank %d", (unsigned)id, bank);
+    else if (id >= 0) snprintf(name, sizeof name, "Song $%02X", (unsigned)id);
+    return name;
 }
 
 EXPORT(s8_track) void s8_track(int t) {
