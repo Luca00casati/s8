@@ -140,6 +140,7 @@ static void fuzz_songs(int iters) {
         b[m] = 0;
         int tracks = gb_rip_from_text(&sys, rom, sizeof rom, 44100, (const char *)b);
         if (!i && tracks != 3) { printf("the .songs seed doesn't load: %d\n", tracks); exit(1); }
+        if (sys.ripped) gb_rip_take_names(&sys, (const char *)b, NULL);
         if (tracks <= 0) continue;
         loaded++;
         gb_sys_start_track(&sys, (int)(rnd() % (unsigned)tracks));

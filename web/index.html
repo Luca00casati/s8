@@ -65,7 +65,7 @@
     <canvas id="scope" width="1200" height="240" aria-hidden="true"></canvas>
   </section>
 
-  <footer>Files stay in your browser: nothing is uploaded. A link made from your .s8 song has the whole song in it.
+  <footer>Files stay in your browser: nothing is uploaded. The songs found in a ROM are remembered here, not the ROM. A link made from your .s8 song has the whole song in it.
     Source and the full tracker: <a href="https://github.com/Luca00casati/s8">github.com/Luca00casati/s8</a>.</footer>
 </main>
 <script>
@@ -98,6 +98,7 @@ async function start() {                            /* on the first click (brows
     node.onprocessorerror = () => { const e = new Error("the audio worklet stopped"); failed(e); showError(e); };
     node.port.onmessage = ({ data: m }) => {
       if (m.ready) ready();
+      if (m.error && source && source.key) kept("readwrite", s => s.delete(source.key));   /* next time, search again */
       if (m.error) { failed(new Error(m.error)); showError(m.error); $("now").style.display = "none"; }
       if (m.opened) showSong(m.opened);
       if (m.state) showState(m.state);
@@ -152,11 +153,40 @@ async function rip(bytes, name) {
   $("busy").hidden = false;
   try {
     return await new Promise(async (found, failed) => {
-      worker.onmessage = ({ data: m }) => m.error ? failed(new Error(name + ": " + m.error)) : found(m.state);
+      worker.onmessage = ({ data: m }) => m.error ? failed(new Error(name + ": " + m.error)) : found(m.text);
       worker.onerror = e => failed(new Error(name + ": the search stopped (" + (e.message || "rip.js not found?") + ")"));
       worker.postMessage({ wasm: await wasm, bytes });
     });
   } finally { if (ripper === me) stopRip(); }
+}
+
+/* what was found is kept in this browser (IndexedDB), by the ROM's hash, so a
+   game is searched once. Without storage (private window) it searches again. */
+function kept(mode, run) {
+  return new Promise(done => {
+    const fail = () => done(null);
+    try {
+      const open = indexedDB.open("s8", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("songs");
+      open.onerror = open.onblocked = fail;
+      open.onsuccess = () => {
+        try {
+          const t = open.result.transaction("songs", mode), r = run(t.objectStore("songs"));
+          t.oncomplete = () => { open.result.close(); done(r.result); };
+          t.onerror = t.onabort = () => { open.result.close(); done(null); };
+        } catch (err) { open.result.close(); fail(); }
+      };
+    } catch (err) { fail(); }
+  });
+}
+async function songsOf(bytes, name) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const key = Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
+  const old = await kept("readonly", s => s.get(key));
+  if (old) return { text: old, key };
+  const text = await rip(bytes, name);
+  await kept("readwrite", s => s.put(text, key));
+  return { text, key };
 }
 
 let loads = 0;                                      /* a newer file wins over a slow one */
@@ -168,11 +198,11 @@ async function load(getBytes, name, url, track) {
     await audio();
     const bytes = new Uint8Array(await getBytes());
     if (mine !== loads) return;
-    const found = /\.gbc?$/i.test(name) ? await rip(bytes, name) : null;
+    const found = /\.gbc?$/i.test(name) ? await songsOf(bytes, name) : null;
     if (mine !== loads) return;
-    source = { name, bytes, url };
+    source = { name, bytes, url, key: found && found.key };
     $("share").hidden = !url && !/\.s8$/i.test(name);
-    node.port.postMessage({ open: bytes, name, rip: found });
+    node.port.postMessage({ open: bytes, name, rip: found && found.text });
     if (track > 0) node.port.postMessage({ track });
     $("linked").hidden = true;
     history.replaceState(null, "", location.pathname);     /* the address was for another song */

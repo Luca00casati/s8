@@ -16,7 +16,8 @@
  *                                           -s seconds, default: entry length
  *                                           or 120)
  *   ... -o FOLDER/                          render every track into a folder
- *   ./gbs GAME.gb -o out.gbs                make a .gbs file of the game's music
+ *   ./gbs GAME.gb -o out.gbs                make a .gbs file of the game's music, and
+ *                                           out.m3u with the names and lengths
  *   --rescan                                GAME.gb: search again. The result is kept
  *                                           in GAME.songs next to it, where you can
  *                                           name the songs
@@ -168,7 +169,19 @@ static int open_rom(const char *path, const uint8_t *data, size_t size) {
     }
     fprintf(stderr, "looking for the music in this game, up to a minute...\n");
     r = gb_rip(&sys, data, size, RATE, rip_log, NULL);
-    if (r <= 0 || keep || !(text = gb_rip_to_text(&sys))) return r;
+    if (r <= 0 || keep) return r;
+    if (rescan && (text = (char *)read_file(file, &n))) {      /* the names in the old file */
+        int total, taken = gb_rip_take_names(&sys, text, &total);
+        free(text);
+        if (total) fprintf(stderr, "kept %d of the %d names in %s\n", taken, total, file);
+        if (taken < total) {
+            snprintf(tmp, sizeof tmp, "%s.old", file);
+            remove(tmp);
+            if (rename(file, tmp)) { fprintf(stderr, "could not rename it, so it stays as it is\n"); return r; }
+            fprintf(stderr, "the old file is now %s\n", tmp);
+        }
+    }
+    if (!(text = gb_rip_to_text(&sys))) return r;
     snprintf(tmp, sizeof tmp, "%s.tmp", file);   /* never half a file */
     FILE *f = fopen(tmp, "wb");
     int ok = f && fputs(text, f) >= 0;
@@ -178,6 +191,14 @@ static int open_rom(const char *path, const uint8_t *data, size_t size) {
     else { if (f) remove(tmp); fprintf(stderr, "could not write %s: it will search again next time\n", file); }
     free(text);
     return r;
+}
+
+/* a track found in a ROM: its name in GAME.songs, or the game's own number */
+static void track_name(int track, char *out, size_t size) {
+    if (gb_rip_name(&sys, track)[0]) { snprintf(out, size, "%s", gb_rip_name(&sys, track)); return; }
+    int bank, id = gb_rip_id(&sys, track, &bank);
+    int n = snprintf(out, size, "%s $%02X", track < gb_rip_music(&sys) ? "Song" : "Effect", (unsigned)id);
+    if (bank >= 0) snprintf(out + n, size - (size_t)n, " bank %d", bank);
 }
 
 /* load entry i (reading its .gbs only when it changes); 0 or -1 */
@@ -239,13 +260,10 @@ static int load_entry(int i, int seconds_override) {
     if (is_playlist && e->title[0]) {
         snprintf(raw, sizeof raw, "%s", e->title);
         char *sep = strstr(raw, " - ");
-        if (sep && sep != raw) *sep = 0;
-    } else if (gb_rip_name(&sys, track)[0]) snprintf(raw, sizeof raw, "%s", gb_rip_name(&sys, track));
-    else if (sys.ripped) {                     /* the game's own number for it */
-        int bank, id = gb_rip_id(&sys, track, &bank);
-        int n = snprintf(raw, sizeof raw, "%s $%02X", track < gb_rip_music(&sys) ? "Song" : "Effect", (unsigned)id);
-        if (bank >= 0) snprintf(raw + n, sizeof raw - (size_t)n, " bank %d", bank);
-    } else snprintf(raw, sizeof raw, "Track %d", track + 1);
+        if (sep && sep != raw && strstr(sep + 3, " - ")) *sep = 0;      /* but not "Boss - Phase 2" */
+    }
+    else if (sys.ripped) track_name(track, raw, sizeof raw);
+    else snprintf(raw, sizeof raw, "Track %d", track + 1);
     to_utf8(raw, cur_title, sizeof cur_title);
     atomic_store(&finished, 0);
     return 0;
@@ -406,6 +424,67 @@ static int write_entry(int i, const char *wav) {
     return 0;
 }
 
+/* how long does a track of a .gbs play? Until it has looped or goes silent */
+static void measure(GbSys *g, int track, int *len_ms, int *fade_ms) {
+    static int16_t pcm[2 * 400];
+    int rate = g->sample_rate, at = 0, loud = 0;
+    gb_sys_start_track(g, track);
+    while (at < DEFAULT_SECONDS * rate && !gb_sys_looped(g)) {
+        gb_sys_run(g, pcm, 400);
+        at += 400;
+        for (int i = 0; i < 800; i++) if (pcm[i] > 96 || pcm[i] < -96) { loud = at; break; }
+        if (at - loud >= SILENCE_SECONDS * rate) {
+            *len_ms = (int)((loud + rate / 2) * 1000LL / rate); *fade_ms = 0;
+            return;
+        }
+    }
+    *len_ms = (int)(at * 1000LL / rate); *fade_ms = DEFAULT_FADE * 1000;
+}
+
+/* the .m3u that goes with a .gbs made from a ROM: names and lengths.
+   list: which track of the ROM each one is. 0, 1 = someone else's is there, -1 */
+static int write_playlist(const char *gbs_path, const uint8_t *gbs, size_t size, const int *list, int n) {
+    static const char MADE[] = "# made by s8 gbs";
+    char path[1400], old[sizeof MADE];
+    size_t l = strlen(gbs_path) - 4;
+    if (l + 5 > sizeof path) return -1;
+    snprintf(path, sizeof path, "%.*s.m3u", (int)l, gbs_path);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        size_t got = fread(old, 1, sizeof MADE - 1, f);
+        fclose(f);
+        if (got != sizeof MADE - 1 || memcmp(old, MADE, got)) {
+            fprintf(stderr, "%s is already there and not from s8: left as it is\n", path);
+            return 1;
+        }
+    }
+    const char *base = gbs_path;
+    for (const char *c = gbs_path; *c; c++) if (*c == '/' || *c == '\\') base = c + 1;
+    static GbSys g;
+    if (gb_sys_load_gbs(&g, gbs, size, 8000)) return -1;
+    f = fopen(path, "wb");
+    if (!f) { gb_sys_free(&g); perror(path); return -1; }
+    fprintf(f, "%s: names and lengths for %s\n", MADE, base);
+    for (int i = 0; i < n; i++) {
+        char name[200];
+        int len, fade;
+        track_name(list[i], name, sizeof name);
+        measure(&g, i, &len, &fade);
+        fprintf(f, "%s::GBS,%d,", base, i);
+        for (const char *c = name; *c; c++) {
+            if (*c == ',' || *c == '\\') fputc('\\', f);
+            fputc(*c, f);
+        }
+        len = (len + 999) / 1000;
+        fprintf(f, ",%d:%02d,,%d\n", len / 60, len % 60, fade / 1000);
+    }
+    gb_sys_free(&g);
+    int bad = ferror(f) != 0;
+    if (fclose(f) || bad) { perror(path); return -1; }
+    printf("wrote %s: their names and lengths\n", path);
+    return 0;
+}
+
 /* every entry into a folder, as "01 Title.wav" */
 static int write_all(const char *dir, int seconds) {
 #ifdef _WIN32
@@ -552,10 +631,10 @@ play:
 
     if (wav && strlen(wav) > 4 && !strcasecmp(wav + strlen(wav) - 4, ".gbs")) {
         size_t size = 0;
-        int kept = 0, ok = 0;
+        int kept = 0, ok = 0, list[255];
         if (!sys.ripped) { fprintf(stderr, "only a game's ROM (.gb) can be made into a .gbs\n"); return 1; }
         fprintf(stderr, "making a .gbs and checking every track...\n");
-        uint8_t *gbs = gb_rip_gbs(&sys, n_entries, &size, &kept, rip_log, NULL);
+        uint8_t *gbs = gb_rip_gbs(&sys, n_entries, &size, &kept, list, rip_log, NULL);
         if (!gbs) fprintf(stderr, "this game's music can't be made into a .gbs (-o FOLDER/ makes .wav files)\n");
         else {
             FILE *f = fopen(wav, "wb");
@@ -563,6 +642,7 @@ play:
             if (f && fclose(f)) ok = 0;
             if (ok) printf("wrote %s: %d of %d tracks, %d KB\n", wav, kept, n_entries, (int)((size + 1023) / 1024));
             else perror(wav);
+            if (ok && write_playlist(wav, gbs, size, list, kept) < 0) ok = 0;
         }
         free(gbs);
         gb_sys_free(&sys);

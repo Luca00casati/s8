@@ -74,20 +74,15 @@ EXPORT(s8_rip) int s8_rip(int n) {
     memset(&sys, 0, sizeof sys);
     return input && n > 0 ? gb_rip(&sys, input, (size_t)n, rate, NULL, NULL) : -1;
 }
-EXPORT(s8_rip_state_size) int s8_rip_state_size(void) { return (int)gb_rip_state_size(); }
-EXPORT(s8_rip_state) void *s8_rip_state(void) {
-    void *state = malloc(gb_rip_state_size());
-    if (state) gb_rip_save(&sys, state);
-    return state;
-}
-/* ...2. the player opens the ROM (n bytes), followed by that state. Only the
+EXPORT(s8_rip_text) const char *s8_rip_text(void) { return gb_rip_to_text(&sys); }
+/* ...2. the player opens the ROM (n bytes), followed by that text. Only the
    music: the sound effects would be hundreds of tracks. */
 EXPORT(s8_open_rom) int s8_open_rom(int n, int sample_rate) {
     rate = sample_rate > 8000 && sample_rate <= 192000 ? sample_rate : 44100;
     err[0] = 0;
     for (int i = 0; i < 3; i++) info[i][0] = 0;
     memset(&sys, 0, sizeof sys);
-    if (!input || gb_rip_load(&sys, input, (size_t)n, rate, input + n)) { snprintf(err, sizeof err, "can't open this ROM"); return -1; }
+    if (!input || gb_rip_from_text(&sys, input, (size_t)n, rate, (const char *)input + n) <= 0) { snprintf(err, sizeof err, "can't open this ROM"); return -1; }
     if (gb_rip_music(&sys)) sys.gbs.tracks = gb_rip_music(&sys);
     kind = K_GBS;
     copy_info(info[0], sys.gbs.title);
@@ -100,6 +95,7 @@ EXPORT(s8_track_name) const char *s8_track_name(int t) {
     static char name[40];
     int bank = -1, id = kind == K_GBS ? gb_rip_id(&sys, t, &bank) : -1;
     name[0] = 0;
+    if (gb_rip_name(&sys, t)[0]) return gb_rip_name(&sys, t);
     if (id >= 0 && bank >= 0) snprintf(name, sizeof name, "Song $%02X bank %d", (unsigned)id, bank);
     else if (id >= 0) snprintf(name, sizeof name, "Song $%02X", (unsigned)id);
     return name;

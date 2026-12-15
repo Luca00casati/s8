@@ -986,17 +986,10 @@ static void test_rip(void) {
     CHECK(looped == 2, "rip: loops are noticed");
     CHECK(notes[0] == 0x01 && notes[1] == 0xC1, "rip: each track plays its own song (%02X, %02X)", notes[0], notes[1]);
 
-    /* the same through a saved state */
     static GbSys h;
-    void *state = malloc(gb_rip_state_size());
-    if (state) gb_rip_save(&g, state);
-    CHECK(state && gb_rip_load(&h, rom, sizeof rip_rom, RATE, state) == 0 && gb_rip_music(&h) == 4, "rip: state loads");
-    CHECK(gb_rip_load(&h, rom, sizeof rip_rom - 1, RATE, state) == -1, "rip: not with another ROM");
-    free(state);
     static int16_t other[2 * RATE];
-    gb_sys_start_track(&g, 2); gb_sys_start_track(&h, 2);
-    gb_sys_run(&g, pcm, RATE); gb_sys_run(&h, other, RATE);
-    CHECK(!memcmp(pcm, other, sizeof pcm), "rip: and sounds the same");
+    gb_sys_start_track(&g, 2);
+    gb_sys_run(&g, pcm, RATE);
 
     /* and through a text file, with a name written into it */
     char *text = gb_rip_to_text(&g), *named = text ? malloc(strlen(text) + 20) : NULL, *at = text ? strstr(text, "song 03 0 -\n") : NULL;
@@ -1011,6 +1004,17 @@ static void test_rip(void) {
         gb_sys_start_track(&h, 2);
         gb_sys_run(&h, other, RATE);
         CHECK(!memcmp(pcm, other, sizeof pcm), "rip: and sounds the same from text");
+        int total = 0;
+        CHECK(gb_rip_take_names(&g, named, &total) == 1 && total == 1 && !strcmp(gb_rip_name(&g, 2), "My t\xC3\xBCne"), "rip: a new search takes the name over");
+        char *again = gb_rip_to_text(&g), *bad = strstr(named, "state ");
+        CHECK(again && strstr(again, "song 03 0 - My t\xC3\xBCne\n"), "rip: and writes it");
+        free(again);
+        if (bad) memcpy(bad, "stote ", 6);
+        gb_rip_take_names(&g, text, &total);
+        CHECK(total == 0 && gb_rip_take_names(&g, named, &total) == 1, "rip: from a damaged text too");
+        char *hash = strstr(named, "rom 8000 ");
+        if (hash) hash[9] = hash[9] == '1' ? '2' : '1';
+        CHECK(gb_rip_take_names(&g, named, &total) == 0 && total == 1, "rip: not from another ROM's");
         rom[0x7000] ^= 1;
         CHECK(gb_rip_from_text(&h, rom, sizeof rip_rom, RATE, text) == 0, "rip: text isn't for a changed ROM");
         rom[0x7000] ^= 1;
@@ -1025,9 +1029,10 @@ static void test_rip(void) {
 
     /* as a .gbs: this game's player and start routine are in the first 1 KB */
     size_t size = 0;
-    int kept = 0;
-    uint8_t *gbs = gb_rip_gbs(&g, 4, &size, &kept, NULL, NULL);
+    int kept = 0, list[255] = { 0 };
+    uint8_t *gbs = gb_rip_gbs(&g, 4, &size, &kept, list, NULL, NULL);
     CHECK(gbs && kept == 4, "rip: all 4 songs as a .gbs (%d)", kept);
+    CHECK(list[0] == 0 && list[3] == 3, "rip: which are the same tracks");
     CHECK(gbs && gb_sys_load_gbs(&h, gbs, size, RATE) == 0 && h.gbs.tracks == 4 && !h.ripped && !strcmp(h.gbs.title, "TEST GAME"), "rip: which loads");
     if (gbs) {
         gb_sys_start_track(&h, 3);

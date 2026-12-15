@@ -180,8 +180,8 @@ The player also runs in a web page: `.s8` songs, `.gbs` files (with track
 selection; a track that loops forever ends after its music has repeated once),
 `.vgm`/`.vgz` logs and game ROMs (`.gb`), dropped onto the page or
 picked from disk. Files never leave the browser. The music in a ROM is searched
-for in the background (`web/rip.js`, a worker), in a minute or so; effects are
-left out.
+for in the background (`web/rip.js`, a worker), in a minute or so, and
+remembered by the browser for the next time; effects are left out.
 
 ```sh
 ./nob web                                  # web/s8.wasm, plus the example song
@@ -309,7 +309,7 @@ are named by the game's own numbers (`Song $C3 bank 31`).
 The result is kept in a text file next to the ROM (`game.songs`), so the next
 start takes no time. Write a name at the end of a song's line there and the
 player and the `.wav` files use it: `song C3 0 1F Title Screen`. `--rescan`
-searches again and writes a new file, without your names.
+searches again and keeps your names.
 
 `-o FOLDER/` renders every track (this works for `.gbs` and playlists too).
 Without a known length, a track fades once it has gone round its loop twice.
@@ -317,7 +317,8 @@ Without a known length, a track fades once it has gone round its loop twice.
 `-o game.gbs` makes a `.gbs` file that other players can play: the banks with
 sound code and data, the memory the player needs, and a small driver. Each
 track is played back from it and compared with the game's, note by note;
-tracks that differ are left out. The three games below came out complete
+tracks that differ are left out. Next to it goes `game.m3u`, a playlist with
+the names and lengths, which most players (and `./gbs`) read. The three games below came out complete
 (80 to 512 KB), and play in libgme too. Such a file contains the game's code
 and music: it's for your own use, like the ROM.
 

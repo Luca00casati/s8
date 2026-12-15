@@ -605,17 +605,6 @@ static int install(GbSys *s, const uint8_t *rom, size_t size, int sample_rate, s
     return 0;
 }
 
-size_t gb_rip_state_size(void) { return sizeof(struct GbRipped); }
-void gb_rip_save(const GbSys *s, void *state) { if (s->ripped) memcpy(state, s->ripped, sizeof *s->ripped); }
-int gb_rip_load(GbSys *s, const uint8_t *rom, size_t size, int sample_rate, const void *state) {
-    struct GbRipped *p = malloc(sizeof *p);
-    if (!p) return -1;
-    memcpy(p, state, sizeof *p);
-    if (size == p->snap.rom_size && !install(s, rom, size, sample_rate, p)) return 0;
-    free(p);
-    return -1;
-}
-
 int gb_rip_music(const GbSys *s) { return s->ripped ? s->ripped->music : 0; }
 int gb_rip_id(const GbSys *s, int track, int *bank) {
     if (!s->ripped || track < 0 || track >= s->ripped->n) return -1;
@@ -943,6 +932,39 @@ int gb_rip_from_text(GbSys *s, const uint8_t *rom, size_t size, int sample_rate,
     return r;
 }
 
+int gb_rip_take_names(GbSys *s, const char *text, int *total) {
+    struct GbRipped *now = s->ripped, *old = calloc(1, sizeof *old);
+    int ways = 0, seen = 0, same_rom = 0, taken = 0, all = 0;
+    for (const char *at = text; now && old && *at; at += *at == '\n') {      /* what can be read of it */
+        Line l = { at, 0 };
+        old->snap.banks = s->banks;
+        blanks(&l);
+        if (word(&l, "rom")) {
+            uint32_t n = number(&l, 0xFFFFFFFF), h = number(&l, 0xFFFFFFFF);
+            same_rom = !l.bad && n == s->rom_size && h == rom_hash(s->rom, s->rom_size);
+        } else if (*l.p != '#') {
+            int n = old->n, music = old->music;
+            if (read_line(old, &l, &ways, &seen) && old->n > n) { old->n = n; old->music = music; }
+        }
+        while (*at && *at != '\n') at++;
+    }
+    for (int i = 0; old && i < old->n; i++) {
+        if (!old->track[i].name[0]) continue;
+        all++;
+        for (int k = 0; same_rom && k < now->n; k++) {
+            const Trigger *a = &old->trig[old->track[i].trig], *b = &now->trig[now->track[k].trig];
+            if (old->track[i].id != now->track[k].id || old->track[i].bank != now->track[k].bank ||
+                old->track[i].trig >= ways || a->call != b->call || a->at != b->at) continue;
+            memcpy(now->track[k].name, old->track[i].name, sizeof now->track[k].name);
+            taken++;
+            break;
+        }
+    }
+    free(old);
+    if (total) *total = all;
+    return taken;
+}
+
 /* ---------------- a .gbs of the result ---------------- */
 #define LOAD     0x400                /* .gbs files can't have the first 1 KB */
 #define TRACE_S  120                  /* follow each track this long, or until it loops */
@@ -1173,14 +1195,15 @@ static uint8_t *build_gbs(GbSys *s, const Watch *w, const int *list, int n, size
     return out;
 }
 
-uint8_t *gb_rip_gbs(GbSys *s, int tracks, size_t *size, int *kept,
+uint8_t *gb_rip_gbs(GbSys *s, int tracks, size_t *size, int *kept, int *list,
                     void (*log)(void *, const char *), void *user) {
     struct GbRipped *p = s->ripped;
     if (kept) *kept = 0;
     if (!p) return NULL;
     if (tracks > p->n) tracks = p->n;
     if (tracks > 255) tracks = 255;
-    int list[255], n = 0, good = 0, player = p->player;
+    int own_list[255], n = 0, good = 0, player = p->player;
+    if (!list) list = own_list;
     char line[160];
     uint8_t *out = NULL;
     Watch w;

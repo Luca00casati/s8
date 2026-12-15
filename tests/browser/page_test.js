@@ -120,7 +120,16 @@ async function main() {
     check(await page.evaluate(() => $("tracks").length === 4 && $("tracks").options[3].text === "4: Song $04" && $("busy").hidden), "four songs, with the game's numbers");
     await page.select("#tracks", "3");
     await until("the last one plays", s => s.track === 3 && s.frames > 0 && s.peak > 0.02);
-    await choose("slow.gb", fs.readFileSync(game));
+    await choose("tiny.gbs", tinyGbs());
+    await until("something else plays", s => s.title === "Tiny test" && s.playing);
+    const began = Date.now();
+    await choose("again.gb", fs.readFileSync(game));
+    await until("the same ROM again needs no search", s => s.title === "TEST GAME" && s.playing && s.peak > 0.02, 5000);
+    console.log("      " + (Date.now() - began) + " ms");
+    check(await page.evaluate(() => $("tracks").length === 4 && $("busy").hidden), "and has its four songs");
+    const changed = fs.readFileSync(game);
+    changed[0x7000] = 1;                                  // another game, as far as the page knows
+    await choose("slow.gb", changed);
     await page.waitForSelector("#busy", { visible: true });
     await choose("tiny.gbs", tinyGbs());
     await until("another file stops a search", s => s.title === "Tiny test" && s.playing);
