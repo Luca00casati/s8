@@ -1,10 +1,12 @@
 name: release
 
 # Every push to main builds and tests on Linux, macOS and Windows, then
-# publishes a release with ready-to-run downloads. Its version is the
-# library's MAJOR.MINOR (gbtrack.h) and this workflow's run number, e.g.
-# v0.1.12. Pushing a tag (git tag v0.2.0 && git push origin v0.2.0)
-# publishes that exact version instead.
+# publishes ready-to-run downloads:
+# - if S8_VERSION in gbtrack.h has no release yet: a release of that
+#   version (v0.2.0). To release a new version, bump it in gbtrack.h;
+# - otherwise: the rolling pre-release "latest", replaced each time.
+# Pushing a tag (git tag v0.3.0 && git push origin v0.3.0) publishes that
+# exact version.
 on:
   push:
     branches: [main]
@@ -30,9 +32,12 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             name="$GITHUB_REF_NAME"
           else
-            major=$(awk '/define S8_VERSION_MAJOR/ {print $3}' gbtrack.h)
-            minor=$(awk '/define S8_VERSION_MINOR/ {print $3}' gbtrack.h)
-            name="v$major.$minor.$GITHUB_RUN_NUMBER"
+            version="v$(sed -n 's/^#define S8_VERSION "\(.*\)"/\1/p' gbtrack.h)"
+            if git ls-remote --exit-code --tags origin "refs/tags/$version" >/dev/null; then
+              name=latest                                   # released already
+            else
+              name="$version"
+            fi
           fi
           echo "release: $name"
           echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -120,4 +125,12 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$VERSION" files/* --target "$GITHUB_SHA" --title "s8 $VERSION" --generate-notes --latest
+        run: |
+          if [ "$VERSION" = latest ]; then
+            gh release delete latest --yes --cleanup-tag || true
+            gh release create latest files/* --target "$GITHUB_SHA" --prerelease \
+              --title "s8 latest (${GITHUB_SHA:0:7})" \
+              --notes "The newest build of main ($GITHUB_SHA), replaced on every push. Versioned releases are below."
+          else
+            gh release create "$VERSION" files/* --target "$GITHUB_SHA" --title "s8 $VERSION" --generate-notes --latest
+          fi

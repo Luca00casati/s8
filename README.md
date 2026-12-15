@@ -45,10 +45,12 @@ needs `-lpthread -lm -ldl`.
 Ready-to-run builds for Linux (x86-64), macOS (Apple silicon) and Windows
 (x86-64) are on the [releases page](https://github.com/Luca00casati/s8/releases).
 Each has the four programs, this README, the tutorial and the example song;
-the browser player is `s8-VERSION-web.zip`. Every push to `main` builds,
-tests and publishes a release automatically
-(`.github/workflows/release.yml`), numbered from the library version and
-the run: `v0.1.12`. Pushing a `v*` tag publishes that exact version instead.
+the browser player is `s8-VERSION-web.zip`. Releases are automatic
+(`.github/workflows/release.yml`): every push to `main` builds and tests on
+all three systems, then publishes a release of `S8_VERSION` from
+`gbtrack.h` if that version has none yet (so releasing means bumping it),
+and otherwise replaces the rolling pre-release `latest`. Pushing a `v*` tag
+publishes that exact version.
 `./nob dist NAME` makes the same folder locally in `dist/NAME`.
 
 ### Windows
