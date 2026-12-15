@@ -24,7 +24,7 @@ jobs:
     outputs:
       name: ${{ steps.v.outputs.name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -50,7 +50,7 @@ jobs:
             platform: macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build and test
         run: |
           cc -o nob nob.c
@@ -69,7 +69,7 @@ jobs:
           name="s8-${VERSION}-web"
           mkdir -p "$name" && cp web/index.html web/s8.wasm web/first_song.s8 "$name/"
           zip -r "$name.zip" "$name"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
           path: |
@@ -87,7 +87,7 @@ jobs:
       CXX: g++
       VERSION: ${{ needs.version.outputs.name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
@@ -101,7 +101,7 @@ jobs:
           name="s8-${VERSION}-windows-x86_64"
           ./nob dist "$name"
           (cd dist && zip -r "../$name.zip" "$name")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x86_64
           path: s8-*.zip
@@ -112,8 +112,8 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.name }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
