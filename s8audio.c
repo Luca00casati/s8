@@ -58,7 +58,7 @@ static int q_push(Queue *q, const Msg *m) {
 
 /* ---- state ---- */
 static const GbtSong *ui_song;                /* UI thread's song              */
-static GbtSong shadow;                        /* what the audio thread has     */
+static GbtSong audio_song;                        /* what the audio thread has     */
 static GbtSong play_song;                     /* audio thread only             */
 static GbtPlayer player;                      /* audio thread only             */
 static ma_device device;
@@ -175,9 +175,9 @@ static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames
 int s8a_sync(void) {
     if (!ui_song) return 1;
     const uint8_t *a = (const uint8_t *)ui_song;
-    uint8_t *b = (uint8_t *)&shadow;
-    for (size_t off = 0; off < sizeof shadow; off += PATCH_BYTES) {
-        size_t len = sizeof shadow - off < PATCH_BYTES ? sizeof shadow - off : PATCH_BYTES;
+    uint8_t *b = (uint8_t *)&audio_song;
+    for (size_t off = 0; off < sizeof audio_song; off += PATCH_BYTES) {
+        size_t len = sizeof audio_song - off < PATCH_BYTES ? sizeof audio_song - off : PATCH_BYTES;
         if (!memcmp(a + off, b + off, len)) continue;
         Msg m = { .type = MSG_PATCH, .offset = (uint32_t)off, .len = (uint16_t)len };
         memcpy(m.data, a + off, len);
@@ -427,7 +427,7 @@ static void midi_close(void) {
 
 int s8a_start(const GbtSong *song, int rate, const char **device_name) {
     ui_song = song;
-    shadow = *song;
+    audio_song = *song;
     play_song = *song;
     gbt_init(&player, &play_song, rate);
     publish_status();
