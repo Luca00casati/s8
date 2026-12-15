@@ -33,3 +33,33 @@ jobs:
 
       - name: Install into a staging prefix
         run: ./nob install --prefix /usr/local --destdir "$PWD/stage"
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc curl
+
+      - name: Bootstrap nob
+        run: gcc -o nob nob.c
+
+      - name: Build (song, play, editor, gbs as .exe)
+        run: ./nob
+
+      - name: Unit, accuracy and C++ tests
+        run: ./nob test
+
+      - name: blargg's test ROMs on the emulated CPU
+        run: |
+          ./nob fetch-roms
+          ./nob romtest

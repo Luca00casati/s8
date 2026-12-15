@@ -14,53 +14,23 @@
 #define _DEFAULT_SOURCE
 #include "demo.h"
 #include "s8audio.h"
+#include "term.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <signal.h>
-#include <termios.h>
-#include <unistd.h>
-#include <sys/select.h>
 
 #define RATE 44100
 
 static GbtSong  song;
 static S8Status st;
 
-/* ---------- terminal raw mode ---------- */
-static struct termios saved_tio;
-static int raw_on;
-
-static void raw_off(void) {
-    if (raw_on) { tcsetattr(STDIN_FILENO, TCSANOW, &saved_tio); raw_on = 0; }
-    printf("\x1b[?25h\n");                       /* show cursor */
-    fflush(stdout);
-}
-static void on_signal(int sig) { raw_off(); signal(sig, SIG_DFL); raise(sig); }
-
+/* ---------- terminal ---------- */
 static void raw_enable(void) {
-    struct termios t;
-    tcgetattr(STDIN_FILENO, &saved_tio);
-    t = saved_tio;
-    t.c_lflag &= (tcflag_t)~(ICANON | ECHO);     /* keep ISIG: ctrl-c still works */
-    t.c_cc[VMIN] = 0; t.c_cc[VTIME] = 0;
-    tcsetattr(STDIN_FILENO, TCSANOW, &t);
-    raw_on = 1;
-    atexit(raw_off);
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
+    term_keys_raw();                             /* restored at exit, also on Ctrl-C */
     printf("\x1b[?25l");                         /* hide cursor */
 }
 
-static int read_key(int timeout_ms) {
-    fd_set fds;
-    struct timeval tv = { 0, timeout_ms * 1000 };
-    FD_ZERO(&fds);
-    FD_SET(STDIN_FILENO, &fds);
-    if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) <= 0) return -1;
-    unsigned char c;
-    return read(STDIN_FILENO, &c, 1) == 1 ? c : -1;
-}
+static int get_key(int timeout_ms) { return term_byte(timeout_ms); }
 
 /* ---------- UI ---------- */
 static const char *CH_NAME[4] = {"PU1", "PU2", "WAV", "NOI"};
@@ -124,15 +94,15 @@ int main(int argc, char **argv) {
     if (!sync) s8a_play(0);
     printf("playing on: %s\n", dev);
 
-    if (seconds > 0 || !isatty(STDIN_FILENO)) {  /* headless */
-        sleep((unsigned)(seconds > 0 ? seconds : 10));
+    if (seconds > 0 || !term_is_tty()) {  /* headless */
+        term_sleep_ms((seconds > 0 ? seconds : 10) * 1000);
     } else {
         printf("space play/stop  1-4 mute  zsxdcvgbhnjm, piano  -= octave  "
                "tab jam ch  [] instr  <> tempo  p live  io row  q quit\n");
         raw_enable();
         int jam_ch = GBT_PU2, jam_instr = 1, octave = 4, quit = 0, scene = 0;
         while (!quit) {
-            int c = read_key(50);
+            int c = get_key(50);
             s8a_status(&st);
             int semi = piano_key(c);
             if (semi >= 0) {

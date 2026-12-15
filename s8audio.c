@@ -4,11 +4,18 @@
 #include "midi.h"
 #include <stdatomic.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static void sleep_ms(int ms) { Sleep((DWORD)ms); }
+#else
 #include <time.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <unistd.h>
+static void sleep_ms(int ms) { struct timespec ts = { 0, ms * 1000000L }; nanosleep(&ts, NULL); }
+#endif
 
 #define MA_NO_DECODING
 #define MA_NO_ENCODING
@@ -182,8 +189,7 @@ static void send(uint8_t type, int a, int b, int c) {
     s8a_sync();                                   /* edits first, then the command */
     Msg m = { .type = type, .a = (int16_t)a, .b = (int16_t)b, .c = (int16_t)c };
     while (!q_push(&ui_q, &m)) {                  /* queue full: wait for audio */
-        struct timespec ts = { 0, 1000000 };
-        nanosleep(&ts, NULL);
+        sleep_ms(1);
         s8a_sync();
     }
 }
@@ -202,6 +208,11 @@ void s8a_play_phrase(int ch, int p) { send(MSG_PLAY_PHRASE, ch, 0, p); }
 void s8a_clock_sync(int on)         { send(MSG_SYNC, on, 0, 0); }
 
 /* ---- MIDI input thread ---- */
+#ifdef _WIN32
+/* MIDI input reads a raw MIDI device file: not on Windows (yet) */
+int s8a_midi_open(const char *path) { (void)path; return -1; }
+static void midi_close(void) {}
+#else
 static pthread_t midi_thread;
 static atomic_int midi_run;
 static int midi_fd = -1, midi_started;
@@ -216,8 +227,7 @@ static void *midi_main(void *arg) {
         if (poll(&pfd, 1, 50) <= 0) continue;
         ssize_t n = read(midi_fd, buf, sizeof buf);
         if (n <= 0) {                                 /* FIFO without writer: wait */
-            struct timespec ts = { 0, 10000000 };
-            nanosleep(&ts, NULL);
+            sleep_ms(10);
             continue;
         }
         for (ssize_t i = 0; i < n; i++) {
@@ -248,6 +258,7 @@ static void midi_close(void) {
     midi_fd = -1;
     midi_started = 0;
 }
+#endif
 
 int s8a_start(const GbtSong *song, int rate, const char **device_name) {
     ui_song = song;

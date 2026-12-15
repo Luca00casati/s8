@@ -40,6 +40,32 @@ The library itself (`gbapu.c gbtrack.c gbtsong.c midi.c`) has no
 dependencies, not even libm. `editor` and `play` link miniaudio (vendored in `third_party/`), which
 needs `-lpthread -lm -ldl`.
 
+### Windows
+
+Windows 10 and later, with MinGW-w64 (for example
+[MSYS2](https://www.msys2.org/): `pacman -S mingw-w64-x86_64-gcc`):
+
+```sh
+gcc -o nob nob.c
+CC=gcc CXX=g++ ./nob        # song.exe, play.exe, editor.exe, gbs.exe
+CC=gcc CXX=g++ ./nob test
+```
+
+The editor, `play` and `gbs` run in the Windows console (Windows Terminal or
+the classic console). MIDI input is not available on Windows yet, and
+`./nob fuzz` needs a compiler with AddressSanitizer (not MinGW).
+
+Cross-compiling from Linux, and running the tests with wine:
+
+```sh
+./nob clean   # objects from another target are not rebuilt by themselves
+export CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ AR=x86_64-w64-mingw32-ar
+./nob && S8_RUNNER=wine ./nob test
+```
+
+Output is bit-identical on every platform: the tests' golden hashes, `.wav`
+renders and exported ROMs match Linux byte for byte.
+
 ## Tracker editor (`./editor`)
 
 ```sh
@@ -295,9 +321,9 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 
 ## Tests
 
-Every push is built and tested on Linux and macOS by GitHub Actions
-(`.github/workflows/ci.yml`): the build, `./nob test`, a fuzzing run,
-blargg's ROMs and an install.
+Every push is built and tested on Linux, macOS and Windows by GitHub Actions
+(`.github/workflows/ci.yml`): the build, `./nob test` and blargg's ROMs
+everywhere, plus a fuzzing run and an install on Linux and macOS.
 
 `./nob fuzz [SCALE]` feeds about 20,000 malformed inputs (times SCALE) to
 every parser (`.s8`, `.m3u`, `.gbs`, ROMs, `.vgm`/`.vgz`, gzip, MIDI, `.wav`,

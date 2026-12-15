@@ -13,7 +13,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static void kit_key(int k) {
     int kit = ed.item[SCR_KIT], slot = ed.row[SCR_KIT];
@@ -230,7 +229,7 @@ int main(int argc, char **argv) {
         else if (argv[i][0] != '-' && !file) file = argv[i];
         else { fprintf(stderr, "usage: editor [song.s8] [--cgb] [--midi DEVICE [--midi-sync]]\n"); return 2; }
     }
-    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) { fprintf(stderr, "editor needs a terminal\n"); return 1; }
+    if (!term_is_tty()) { fprintf(stderr, "editor needs a terminal\n"); return 1; }
 
     gbt_song_init(&defsong);
     if (file) {

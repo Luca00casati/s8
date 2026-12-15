@@ -26,14 +26,32 @@ static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "g
 /* Every object is rebuilt when any of these change (simple and safe). */
 static const char *ALL_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
                                  "demo.h", "s8audio.h", "editor.h", "term.h" };
-/* the editor's other files, linked with editor.c */
-static const char *EDITOR_SRC[] = { "edit.c", "draw.c", "term.c" };
+/* the terminal layer (programs with audio) and the editor's other files */
+static const char *TERM_SRC[] = { "term.c" };
+static const char *EDITOR_SRC[] = { "edit.c", "draw.c" };
 #define LIB "libs8.a"
-/* miniaudio needs these; the library itself does not */
-#define AUDIO_LIBS "-lpthread", "-lm", "-ldl"
 
 static const char *cc(void)  { const char *c = getenv("CC");  return c && *c ? c : "cc"; }
 static const char *cxx(void) { const char *c = getenv("CXX"); return c && *c ? c : "c++"; }
+static const char *ar(void)  { const char *c = getenv("AR");  return c && *c ? c : "ar"; }
+
+/* building for Windows: natively, or cross-compiling with a MinGW CC
+   (CC=x86_64-w64-mingw32-gcc AR=x86_64-w64-mingw32-ar ./nob) */
+static bool windows(void) {
+#ifdef _WIN32
+    return true;
+#else
+    return strstr(cc(), "mingw") != NULL;
+#endif
+}
+static const char *exe(const char *name) { return windows() ? temp_sprintf("%s.exe", name) : name; }
+
+/* run a program we built; S8_RUNNER (e.g. "wine") runs cross-compiled ones */
+static void run_prog(Cmd *cmd, const char *path) {
+    const char *r = getenv("S8_RUNNER");
+    if (r && *r) cmd_append(cmd, r);
+    cmd_append(cmd, exe(path));
+}
 
 static const char *obj_of(const char *src) {
     size_t n = strlen(src);
@@ -86,7 +104,7 @@ static bool build_lib(Cmd *cmd) {
     if (r < 0) return false;
     if (r == 0) return true;
     if (file_exists(LIB) == 1) delete_file(LIB);    /* ar would keep stale members */
-    cmd_append(cmd, "ar", "rcs", LIB);
+    cmd_append(cmd, ar(), "rcs", LIB);
     for (size_t i = 0; i < ARRAY_LEN(objs); i++) cmd_append(cmd, objs[i]);
     return cmd_run(cmd);
 }
@@ -102,8 +120,10 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     if (demo) extra[n_extra++] = "demo.o";
     if (tracker_audio) extra[n_extra++] = "s8audio.o";
     if (audio) extra[n_extra++] = "miniaudio_impl.o";
+    if (audio) extra[n_extra++] = TERM_SRC[0];
     if (kind & P_EDITOR)
         for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) extra[n_extra++] = EDITOR_SRC[i];
+    out = exe(out);
     int r = stale(out, src, extra, n_extra);
     if (r < 0) return false;
     if (r == 0) return true;
@@ -111,13 +131,16 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     else cmd_append(cmd, cc(), CFLAGS);
     if (kind & P_GBS) cmd_append(cmd, "-std=c11");          /* C11 atomics */
     cmd_append(cmd, "-o", out, src);
+    if (audio) cmd_append(cmd, TERM_SRC[0]);
     if (kind & P_EDITOR)
         for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) cmd_append(cmd, EDITOR_SRC[i]);
     if (tracker_audio) cmd_append(cmd, "s8audio.o");
     if (audio) cmd_append(cmd, "miniaudio_impl.o");
     if (demo) cmd_append(cmd, "demo.o");
     cmd_append(cmd, LIB);
-    if (audio) cmd_append(cmd, AUDIO_LIBS);
+    /* miniaudio needs these; the library itself does not */
+    if (audio && !windows()) cmd_append(cmd, "-lpthread", "-lm", "-ldl");
+    if (audio && windows()) cmd_append(cmd, "-lm");
     return cmd_run(cmd);
 }
 
@@ -139,9 +162,9 @@ static bool build_tests(Cmd *cmd) {
 
 static bool run_tests(Cmd *cmd) {
     if (!build_tests(cmd)) return false;
-    cmd_append(cmd, "./tests/run_tests");    if (!cmd_run(cmd)) return false;
-    cmd_append(cmd, "./tests/run_accuracy"); if (!cmd_run(cmd)) return false;
-    cmd_append(cmd, "./tests/cxx_check");    return cmd_run(cmd);
+    run_prog(cmd, "./tests/run_tests");    if (!cmd_run(cmd)) return false;
+    run_prog(cmd, "./tests/run_accuracy"); if (!cmd_run(cmd)) return false;
+    run_prog(cmd, "./tests/cxx_check");    return cmd_run(cmd);
 }
 
 /* ---------------- install ---------------- */
@@ -256,7 +279,8 @@ static bool rom_tests(Cmd *cmd) {
         const char *rom = temp_sprintf("tests/roms/%s", ROMS[i][0]);
         if (file_exists(rom) != 1) continue;
         ran++;
-        cmd_append(cmd, "./tests/romtest", rom, "60");
+        run_prog(cmd, "./tests/romtest");
+        cmd_append(cmd, rom, "60");
         if (cmd_run(cmd)) passed++;
     }
     if (!ran) { nob_log(ERROR, "no ROMs in tests/roms: run ./nob fetch-roms first"); return false; }
@@ -279,7 +303,11 @@ static void clean(void) {
     static const char *files[] = {
         "song", "play", "editor", "gbs", "song.wav", LIB, "demo.o", "s8audio.o", "miniaudio_impl.o",
         "tests/run_tests", "tests/run_accuracy", "tests/romtest", "tests/cxx_check", "tests/fuzz" };
-    for (size_t i = 0; i < ARRAY_LEN(files); i++) if (file_exists(files[i]) == 1) delete_file(files[i]);
+    for (size_t i = 0; i < ARRAY_LEN(files); i++) {
+        if (file_exists(files[i]) == 1) delete_file(files[i]);
+        const char *e = temp_sprintf("%s.exe", files[i]);
+        if (file_exists(e) == 1) delete_file(e);
+    }
     for (size_t i = 0; i < ARRAY_LEN(LIB_SRC); i++) {
         const char *o = obj_of(LIB_SRC[i]);
         if (file_exists(o) == 1) delete_file(o);
@@ -311,7 +339,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "test")) ok = run_tests(&cmd);
     else if (!strcmp(what, "golden")) {
         ok = build_tests(&cmd);
-        if (ok) { cmd_append(&cmd, "./tests/run_tests", "--write-golden"); ok = cmd_run(&cmd); }
+        if (ok) { run_prog(&cmd, "./tests/run_tests"); cmd_append(&cmd, "--write-golden"); ok = cmd_run(&cmd); }
     }
     else if (!strcmp(what, "install")) ok = install(&cmd, prefix, destdir, false);
     else if (!strcmp(what, "uninstall")) ok = install(&cmd, prefix, destdir, true);

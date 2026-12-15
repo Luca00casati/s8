@@ -1,4 +1,4 @@
-/* term.h - raw keyboard and a character screen for the editor. */
+/* term.h - raw keyboard and a character screen (POSIX and Windows). */
 #ifndef S8_TERM_H
 #define S8_TERM_H
 #include <stddef.h>
@@ -30,4 +30,10 @@ void out(const char *s, size_t n);
 void flush_screen(void);
 extern int W, H;                 /* screen size, in characters */
 void term_free(void);
+
+int  term_is_tty(void);            /* stdin and stdout are a terminal */
+void term_keys_raw(void);          /* keys without Enter or echo; Ctrl-C still
+                                      quits; undone at exit */
+int  term_byte(int timeout_ms);    /* next input byte, or -1 after the timeout */
+void term_sleep_ms(int ms);
 #endif

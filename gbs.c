@@ -31,15 +31,19 @@
 #include "gbtrack.h"                            /* gbt_write_wav */
 #include "m3u.h"
 #include "vgm.h"
+#include "term.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <signal.h>
-#include <termios.h>
 #include <unistd.h>
-#include <sys/select.h>
 #include <math.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+#ifndef M_SQRT1_2
+#define M_SQRT1_2 0.70710678118654752440
+#endif
 #include <time.h>
 #include <sys/stat.h>
 #include <strings.h>
@@ -247,29 +251,13 @@ static void seek_to(int i, long long target, int seconds) {
 static int repeat_one, shuffle;
 
 /* ---------------- terminal ---------------- */
-static struct termios saved_tio;
-static int raw_on;
-static void raw_off(void) {
-    if (raw_on) { tcsetattr(STDIN_FILENO, TCSANOW, &saved_tio); raw_on = 0; }
-    printf("\n");
-}
-static void on_signal(int sig) { raw_off(); signal(sig, SIG_DFL); raise(sig); }
-
-static int read_key(int ms) {
-    fd_set fds;
-    struct timeval tv = { 0, ms * 1000 };
-    FD_ZERO(&fds);
-    FD_SET(STDIN_FILENO, &fds);
-    if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) <= 0) return -1;
-    unsigned char c;
-    if (read(STDIN_FILENO, &c, 1) != 1) return -1;
+static int get_key(int ms) {
+    int c = term_byte(ms);
     if (c != 27) return c;
-    unsigned char seq[2];                       /* arrows: ESC [ C / ESC [ D */
-    FD_ZERO(&fds); FD_SET(STDIN_FILENO, &fds);
-    struct timeval tw = { 0, 40000 };
-    if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tw) <= 0 || read(STDIN_FILENO, seq, 2) != 2) return 27;
-    if (seq[0] == '[' && seq[1] == 'C') return 'R';
-    if (seq[0] == '[' && seq[1] == 'D') return 'L';
+    int s0 = term_byte(40), s1 = term_byte(40);  /* arrows: ESC [ C / ESC [ D */
+    if (s0 < 0 || s1 < 0) return 27;
+    if (s0 == '[' && s1 == 'C') return 'R';
+    if (s0 == '[' && s1 == 'D') return 'L';
     return -1;
 }
 
@@ -469,22 +457,13 @@ play:
         fprintf(stderr, "could not open an audio device\n");
         return 1;
     }
-    int live = isatty(STDIN_FILENO);
-    if (live) {
-        tcgetattr(STDIN_FILENO, &saved_tio);
-        struct termios t = saved_tio;
-        t.c_lflag &= (tcflag_t)~(ICANON | ECHO);
-        tcsetattr(STDIN_FILENO, TCSANOW, &t);
-        raw_on = 1;
-        atexit(raw_off);
-        signal(SIGINT, on_signal);
-        signal(SIGTERM, on_signal);
-    }
+    int live = term_is_tty();
+    if (live) term_keys_raw();                   /* restored at exit, also on Ctrl-C */
     int cur = start, quit = 0;
     srand((unsigned)time(NULL));
     if (!live) show(cur, 0);
     while (!quit) {
-        int c = live ? read_key(200) : (usleep(100000), -1);
+        int c = live ? get_key(200) : (term_sleep_ms(100), -1);
         int next = cur, ended = atomic_load(&finished);
         if (c == 'q') quit = 1;
         else if (c == ' ') atomic_store(&paused, !atomic_load(&paused));
