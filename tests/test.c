@@ -603,9 +603,13 @@ static void test_export(void) {
           "rom header (MBC5, checksum, title)");
     memset(&gsys, 0, sizeof gsys);
     CHECK(d && gb_sys_load_rom(&gsys, d, n, RATE) == 0, "rom loads");
-    gb_sys_run(&gsys, buf, RATE);
+    gb_sys_run(&gsys, buf, 8820);
+    int lit = 0;                                     /* a meter's bottom tile is drawn */
+    for (int ch = 0; ch < 4; ch++) lit |= gsys.vram[0x1800 + 13 * 32 + 2 + 5 * ch];
+    gb_sys_run(&gsys, buf + 2 * 8820, RATE - 8820);
     f = measure_freq(buf + 2 * 8820, RATE - 8820);
-    CHECK(f > 439.5 && f < 440.5 && gsys.cpu.halted && (gsys.io[0x40] & 0x80), "rom boots, LCD on, plays A-4 (%.2f Hz)", f);
+    CHECK(f > 439.5 && f < 440.5 && (gsys.io[0x40] & 0x80), "rom boots, LCD on, plays A-4 (%.2f Hz)", f);
+    CHECK(gsys.vram[0x1800 + 2 * 32 + 4] == 5 + 4 && lit, "rom screen: title in the font, a meter moves");
     gb_sys_free(&gsys); free(d);
     remove(vp); remove(gp); remove(rp);
     demo_song(&song);

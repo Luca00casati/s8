@@ -164,9 +164,11 @@ the start.
   On a DMG the CPU can't write wave RAM while channel 3 plays, so wave
   changes are wrapped as real drivers do it (DAC off, write, DAC on,
   retrigger); timing is quantised to 512 Hz.
-- **ROM** (`.gb`) is the same driver and data as a cartridge: MBC5 banking,
-  a valid header (boot logo and checksums, which the boot ROM checks) and a
-  blank screen. It boots and plays on the emulated machine; on hardware it
+- **ROM** (`.gb`) is the same driver and data as a cartridge: MBC5 banking
+  and a valid header (boot logo and checksums, which the boot ROM checks).
+  The screen shows the song's title and a meter per channel that jumps on
+  each note: a 7-byte hook in the driver mirrors the register writes into
+  RAM, and the main loop redraws the meters in vblank. It boots and plays on the emulated machine; on hardware it
   needs a flash cartridge. Not yet tried on a real Game Boy.
 - **Drum kits** stream samples ~358 times a second in step with the wave
   channel; that can't be reproduced by these formats, so songs with kits
