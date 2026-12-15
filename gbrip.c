@@ -75,7 +75,7 @@ struct GbRipped {
     uint8_t r[8];
     int rbank;
     Trigger trig[4];
-    struct { uint8_t id, trig; int bank; } track[MAX_TRACKS];
+    struct { uint8_t id, trig; int bank; char name[64]; } track[MAX_TRACKS];
 };
 
 static void say(Rip *x, const char *fmt, ...) {
@@ -740,6 +740,207 @@ int gb_rip(GbSys *s, const uint8_t *rom, size_t size, int sample_rate,
     free(x->rom); free(x->code); free(x->known); free(x->now); free(x->got.at);
     free(x);
     return n;
+}
+
+const char *gb_rip_name(const GbSys *s, int track) {
+    return s->ripped && track >= 0 && track < s->ripped->n ? s->ripped->track[track].name : "";
+}
+
+/* ---------------- the result as a text file ---------------- */
+static uint32_t rom_hash(const uint8_t *rom, size_t size) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < size; i++) h = (h ^ rom[i]) * 16777619u;
+    return h;
+}
+
+typedef struct { char *p; size_t n, cap; int bad; } Text;
+static void add(Text *t, const char *fmt, ...) {
+    va_list ap;
+    if (t->bad) return;
+    if (t->n + 256 > t->cap) {
+        char *p = realloc(t->p, t->cap = t->cap * 2 + 4096);
+        if (!p) { t->bad = 1; return; }
+        t->p = p;
+    }
+    va_start(ap, fmt);
+    t->n += (size_t)vsnprintf(t->p + t->n, 256, fmt, ap);      /* every piece is shorter */
+    va_end(ap);
+}
+static void add_bytes(Text *t, const uint8_t *b, int n) { for (int i = 0; i < n; i++) add(t, "%02X", b[i]); }
+
+/* the parts of the machine that a player can depend on */
+static const char *const MEM_NAME[] = { "wram", "hram", "cart", "vram", "oam", "io" };
+static uint8_t *mem_part(GbSys *g, int k, int *size) {
+    uint8_t *at[] = { g->wram, g->hram, g->eram, g->vram, g->oam, g->io };
+    const int n[] = { sizeof g->wram, sizeof g->hram, sizeof g->eram, sizeof g->vram, sizeof g->oam, sizeof g->io };
+    *size = n[k];
+    return at[k];
+}
+
+char *gb_rip_to_text(const GbSys *s) {
+    struct GbRipped *p = s->ripped;
+    if (!p) return NULL;
+    GbSys *g = &p->snap;
+    Text t = { NULL, 0, 0, 0 };
+    int ways = 0;
+    add(&t, "s8-songs 1\n");
+    add(&t, "# The music found in this game's ROM, so that it isn't searched for again.\n");
+    add(&t, "# You can write a name at the end of a song's or effect's line. Leave the rest\n");
+    add(&t, "# as it is; delete this file to search again. All numbers are hexadecimal.\n");
+    add(&t, "rom %X %X\n\n", (unsigned)s->rom_size, (unsigned)rom_hash(s->rom, s->rom_size));
+    add(&t, "# number, way of starting it, bank (- = none), name\n");
+    for (int i = 0; i < p->n; i++) {
+        add(&t, i < p->music ? "song %02X %X " : "effect %02X %X ", p->track[i].id, p->track[i].trig);
+        if (p->track[i].bank < 0) add(&t, "-"); else add(&t, "%X", (unsigned)p->track[i].bank);
+        add(&t, p->track[i].name[0] ? " %s\n" : "\n", p->track[i].name);
+        if (p->track[i].trig >= ways) ways = p->track[i].trig + 1;
+    }
+    add(&t, "\n# how the game plays them, and its memory\nplayer %X %X %X ", (unsigned)p->player, (unsigned)p->period, (unsigned)p->rbank);
+    if (p->bank_var < 0) add(&t, "- "); else add(&t, "%X ", (unsigned)p->bank_var);
+    add_bytes(&t, p->r, 8);
+    add(&t, "\n");
+    for (int i = 0; i < ways; i++) {
+        add(&t, "%s %X %X ", p->trig[i].call ? "call" : "set", (unsigned)p->trig[i].at, (unsigned)p->trig[i].bank);
+        add_bytes(&t, p->trig[i].r, 8);
+        add(&t, "\n");
+    }
+    add(&t, "state %X %X %X %X %X %X %X %X %X %X %X\n", g->cpu.sp, (unsigned)g->rom_bank, (unsigned)g->bank_lo,
+        (unsigned)g->bank_hi, (unsigned)g->ram_bank, g->keys, g->div, g->tima, g->tma, g->tac, (unsigned)g->lcd_clock);
+    for (int k = 0; k < 6; k++) {
+        int size;
+        const uint8_t *m = mem_part(g, k, &size);
+        for (int at = 0; at < size; at += 32) {                /* rows of zeros are left out */
+            int n = size - at < 32 ? size - at : 32, any = 0;
+            for (int i = 0; i < n; i++) any |= m[at + i];
+            if (!any) continue;
+            add(&t, "%s %X ", MEM_NAME[k], (unsigned)at);
+            add_bytes(&t, m + at, n);
+            add(&t, "\n");
+        }
+    }
+    add(&t, "end\n");
+    if (t.bad) { free(t.p); return NULL; }
+    return t.p;
+}
+
+typedef struct { const char *p; int bad; } Line;
+static int hex_digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+static void blanks(Line *l) { while (*l->p == ' ' || *l->p == '\t') l->p++; }
+static int word(Line *l, const char *w) {                      /* is this the next word? */
+    size_t n = strlen(w);
+    blanks(l);
+    if (strncmp(l->p, w, n) || (l->p[n] && !strchr(" \t\r\n", l->p[n]))) return 0;
+    l->p += n;
+    return 1;
+}
+static uint32_t number(Line *l, uint32_t max) {
+    uint32_t v = 0;
+    int n = 0;
+    blanks(l);
+    for (; hex_digit(*l->p) >= 0; l->p++, n++) v = v << 4 | (uint32_t)hex_digit(*l->p);
+    if (n < 1 || n > 8 || v > max) { l->bad = 1; return 0; }
+    return v;
+}
+static int number_or_none(Line *l, uint32_t max) { return word(l, "-") ? -1 : (int)number(l, max); }
+static void bytes(Line *l, uint8_t *out, int n) {
+    blanks(l);
+    for (int i = 0; i < n; i++, l->p += 2) {
+        int hi = hex_digit(l->p[0]), lo = hi < 0 ? -1 : hex_digit(l->p[1]);
+        if (lo < 0) { l->bad = 1; return; }
+        out[i] = (uint8_t)(hi << 4 | lo);
+    }
+}
+
+/* one line into p; seen: 1 rom, 2 player, 4 state, 8 end. 0 = fine */
+static int read_line(struct GbRipped *p, Line *l, int *ways, int *seen) {
+    GbSys *g = &p->snap;
+    uint32_t banks = (uint32_t)g->banks;
+    uint32_t key = (banks - 1) << 16 | 0xFFFF;
+    int music;
+    if ((music = word(l, "song")) || word(l, "effect")) {
+        if (p->n == MAX_TRACKS || (music && p->music != p->n)) return -1;      /* songs come first */
+        p->track[p->n].id = (uint8_t)number(l, 255);
+        p->track[p->n].trig = (uint8_t)number(l, 3);
+        p->track[p->n].bank = number_or_none(l, 255);
+        blanks(l);
+        char *name = p->track[p->n].name;
+        size_t n = 0;
+        for (; *l->p && *l->p != '\n' && *l->p != '\r'; l->p++)
+            if (n + 1 < sizeof p->track[0].name) name[n++] = *l->p;
+        if (n + 1 == sizeof p->track[0].name)                  /* not half of a UTF-8 character */
+            while (n && ((uint8_t)name[n - 1] & 0xC0) == 0x80) n--;
+        while (n && (name[n - 1] == ' ' || name[n - 1] == '\t' || (uint8_t)name[n - 1] >= 0xC0)) n--;
+        name[n] = 0;
+        p->n++; p->music += music;
+    } else if (word(l, "player")) {
+        p->player = (int)number(l, key);
+        p->period = number(l, 16 * FRAME);
+        p->rbank = (int)number(l, banks - 1);
+        p->bank_var = number_or_none(l, 0xFFFE);
+        bytes(l, p->r, 8);
+        if (p->period < 1024 || (p->bank_var >= 0 && p->bank_var < 0xC000)) return -1;
+        *seen |= 2;
+    } else if (word(l, "call") || word(l, "set")) {
+        if (*ways == 4) return -1;
+        Trigger *t = &p->trig[(*ways)++];
+        t->call = l->p[-1] == 'l';
+        t->at = (int)number(l, t->call ? key : 0xFFFE);
+        t->bank = (int)number(l, banks - 1);
+        bytes(l, t->r, 8);
+        if (!t->call && !is_ram((uint16_t)t->at)) return -1;
+    } else if (word(l, "state")) {
+        g->cpu.sp = (uint16_t)number(l, 0xFFFF);
+        g->rom_bank = (int)number(l, banks - 1);
+        g->bank_lo = (int)number(l, 255); g->bank_hi = (int)number(l, 3); g->ram_bank = (int)number(l, 3);
+        g->keys = (uint8_t)number(l, 255); g->div = (uint16_t)number(l, 0xFFFF);
+        g->tima = (uint8_t)number(l, 255); g->tma = (uint8_t)number(l, 255); g->tac = (uint8_t)number(l, 255);
+        g->lcd_clock = number(l, FRAME - 1);
+        *seen |= 4;
+    } else if (word(l, "end")) *seen |= 8;
+    else {
+        int k = 0, size;
+        while (k < 6 && !word(l, MEM_NAME[k])) k++;
+        if (k == 6) return -1;
+        uint8_t *m = mem_part(g, k, &size);
+        int at = (int)number(l, (uint32_t)size - 1);
+        bytes(l, m + at, size - at < 32 ? size - at : 32);
+    }
+    blanks(l);
+    return l->bad || (*l->p && *l->p != '\r' && *l->p != '\n') ? -1 : 0;
+}
+
+int gb_rip_from_text(GbSys *s, const uint8_t *rom, size_t size, int sample_rate, const char *text) {
+    int line = 0, seen = 0, ways = 0, r = 0;
+    if (size < 0x8000) return 0;
+    struct GbRipped *p = calloc(1, sizeof *p);
+    GbSys *g = calloc(1, sizeof *g);
+    if (p && g && !gb_sys_load_rom(g, rom, size, sample_rate)) {
+        p->snap = *g;                                          /* a machine with this cartridge... */
+        memset(p->snap.io, 0, sizeof p->snap.io);              /* ...whose memory the file has */
+        for (const char *at = text; !r && !(seen & 8) && *at; at += *at == '\n') {
+            Line l = { at, 0 };
+            line++;
+            blanks(&l);
+            if (line == 1) { if (!word(&l, "s8-songs") || number(&l, 1) != 1) r = -line; }
+            else if (*l.p == '#' || *l.p == '\r' || *l.p == '\n' || !*l.p) {}
+            else if (word(&l, "rom")) {
+                uint32_t n = number(&l, 0xFFFFFFFF), h = number(&l, 0xFFFFFFFF);
+                if (l.bad) r = -line;
+                else if (n != size || h != rom_hash(rom, size)) break;      /* another ROM */
+                seen |= 1;
+            } else if (!(seen & 1) || read_line(p, &l, &ways, &seen)) r = -line;
+            while (*at && *at != '\n') at++;
+        }
+        for (int i = 0; i < p->n; i++) if (p->track[i].trig >= ways) seen = 1;
+        if (!r && (seen & 1) && (seen != 15 || !p->n)) r = -(line ? line : 1);      /* cut off */
+        if (!r && !(seen & 1) && !line) r = -1;
+        if (!r && seen == 15 && !install(s, rom, size, sample_rate, p)) { r = p->n; p = NULL; }
+    }
+    if (g) gb_sys_free(g);
+    free(g); free(p);
+    return r;
 }
 
 /* ---------------- a .gbs of the result ---------------- */

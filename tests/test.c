@@ -998,6 +998,31 @@ static void test_rip(void) {
     gb_sys_run(&g, pcm, RATE); gb_sys_run(&h, other, RATE);
     CHECK(!memcmp(pcm, other, sizeof pcm), "rip: and sounds the same");
 
+    /* and through a text file, with a name written into it */
+    char *text = gb_rip_to_text(&g), *named = text ? malloc(strlen(text) + 20) : NULL, *at = text ? strstr(text, "song 03 0 -\n") : NULL;
+    CHECK(at && named, "rip: text has song 3");
+    if (at && named) {
+        size_t n = (size_t)(at - text) + 11;
+        memcpy(named, text, n);
+        strcpy(named + n, " My t\xC3\xBCne \r");
+        strcat(named, text + n);
+        CHECK(gb_rip_from_text(&h, rom, sizeof rip_rom, RATE, named) == 4 && gb_rip_music(&h) == 4, "rip: text loads");
+        CHECK(!strcmp(gb_rip_name(&h, 2), "My t\xC3\xBCne") && !gb_rip_name(&h, 1)[0], "rip: the name is there (%s)", gb_rip_name(&h, 2));
+        gb_sys_start_track(&h, 2);
+        gb_sys_run(&h, other, RATE);
+        CHECK(!memcmp(pcm, other, sizeof pcm), "rip: and sounds the same from text");
+        rom[0x7000] ^= 1;
+        CHECK(gb_rip_from_text(&h, rom, sizeof rip_rom, RATE, text) == 0, "rip: text isn't for a changed ROM");
+        rom[0x7000] ^= 1;
+        at[5] = 'x';
+        CHECK(gb_rip_from_text(&h, rom, sizeof rip_rom, RATE, text) == -10, "rip: a wrong line is named");
+        at[5] = '0';
+        text[strlen(text) - 4] = 0;
+        CHECK(gb_rip_from_text(&h, rom, sizeof rip_rom, RATE, text) < 0, "rip: a cut-off text is refused");
+        CHECK(gb_rip_from_text(&h, rom, sizeof rip_rom, RATE, "") == -1 && h.ripped && gb_rip_name(&h, 2)[0], "rip: and what was open stays");
+    }
+    free(text); free(named);
+
     /* as a .gbs: this game's player and start routine are in the first 1 KB */
     size_t size = 0;
     int kept = 0;

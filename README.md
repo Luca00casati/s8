@@ -306,6 +306,11 @@ asks it for a song. Then it tries every song number, keeps those that play
 new data, and sorts music from sound effects (`--effects` adds those). Tracks
 are named by the game's own numbers (`Song $C3 bank 31`).
 
+The result is kept in a text file next to the ROM (`game.songs`), so the next
+start takes no time. Write a name at the end of a song's line there and the
+player and the `.wav` files use it: `song C3 0 1F Title Screen`. `--rescan`
+searches again and writes a new file, without your names.
+
 `-o FOLDER/` renders every track (this works for `.gbs` and playlists too).
 Without a known length, a track fades once it has gone round its loop twice.
 

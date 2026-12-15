@@ -2,6 +2,7 @@
 /song
 /songs
 /roms
+*.songs
 /play
 /editor
 tests/run_tests

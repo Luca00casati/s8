@@ -17,6 +17,9 @@
  *                                           or 120)
  *   ... -o FOLDER/                          render every track into a folder
  *   ./gbs GAME.gb -o out.gbs                make a .gbs file of the game's music
+ *   --rescan                                GAME.gb: search again. The result is kept
+ *                                           in GAME.songs next to it, where you can
+ *                                           name the songs
  *   --effects                               GAME.gb: the sound effects too
  *   --cgb                                   run as a Game Boy Color
  *   --cgb-filter                            use Pan Docs' CGB output filter (much
@@ -75,7 +78,7 @@
 
 /* ---------------- what to play ---------------- */
 static M3uEntry entries[MAX_ENTRIES];
-static int n_entries, is_playlist, cgb, cgb_filter, effects;
+static int n_entries, is_playlist, cgb, cgb_filter, effects, rescan;
 static int open_ended;                          /* no length known: fade once it has looped */
 static char base_dir[1024];                     /* playlist directory */
 static char loaded_file[1400];                  /* .gbs currently in `sys` */
@@ -146,6 +149,37 @@ static void to_utf8(const char *in, char *out, size_t size) {
 
 static void rip_log(void *user, const char *line) { (void)user; fprintf(stderr, "  %s\n", line); }
 
+/* open a game's ROM: its music from GAME.songs if that is there, else search
+   for it and write that file. As gb_rip(). */
+static int open_rom(const char *path, const uint8_t *data, size_t size) {
+    char file[1410], tmp[1420];
+    long n;
+    int r = 0, keep = 0;
+    snprintf(file, sizeof file, "%.*s.songs", (int)(strrchr(path, '.') - path), path);
+    char *text = rescan ? NULL : (char *)read_file(file, &n);
+    if (text) {
+        r = gb_rip_from_text(&sys, data, size, RATE, text);
+        free(text);
+        if (r > 0) { fprintf(stderr, "songs from %s\n", file); return r; }
+        if (r < 0) fprintf(stderr, "%s: line %d is wrong, so searching again. ", file, -r);
+        else fprintf(stderr, "%s is for another ROM, so searching again. ", file);
+        fprintf(stderr, "That file is left as it is (--rescan replaces it)\n");
+        keep = 1;                                /* it may have the user's names */
+    }
+    fprintf(stderr, "looking for the music in this game, up to a minute...\n");
+    r = gb_rip(&sys, data, size, RATE, rip_log, NULL);
+    if (r <= 0 || keep || !(text = gb_rip_to_text(&sys))) return r;
+    snprintf(tmp, sizeof tmp, "%s.tmp", file);   /* never half a file */
+    FILE *f = fopen(tmp, "wb");
+    int ok = f && fputs(text, f) >= 0;
+    if (f && fclose(f)) ok = 0;
+    if (ok) { remove(file); ok = !rename(tmp, file); }
+    if (ok) fprintf(stderr, "saved in %s: next time it opens at once. You can name the songs there\n", file);
+    else { if (f) remove(tmp); fprintf(stderr, "could not write %s: it will search again next time\n", file); }
+    free(text);
+    return r;
+}
+
 /* load entry i (reading its .gbs only when it changes); 0 or -1 */
 static int load_entry(int i, int seconds_override) {
     const M3uEntry *e = &entries[i];
@@ -173,8 +207,7 @@ static int load_entry(int i, int seconds_override) {
         if (!data) { fprintf(stderr, "%scannot read %s\n", clr(stderr), path); return -1; }
         int r;
         if (is_rom(path)) {
-            fprintf(stderr, "looking for the music in this game, up to a minute...\n");
-            r = gb_rip(&sys, data, (size_t)size, RATE, rip_log, NULL);
+            r = open_rom(path, data, (size_t)size);
             free(data);
             if (r <= 0) {
                 fprintf(stderr, r ? "%s: not a Game Boy ROM\n" : "%s: no music found; this doesn't work for every game\n", path);
@@ -207,7 +240,8 @@ static int load_entry(int i, int seconds_override) {
         snprintf(raw, sizeof raw, "%s", e->title);
         char *sep = strstr(raw, " - ");
         if (sep && sep != raw) *sep = 0;
-    } else if (sys.ripped) {                     /* the game's own number for it */
+    } else if (gb_rip_name(&sys, track)[0]) snprintf(raw, sizeof raw, "%s", gb_rip_name(&sys, track));
+    else if (sys.ripped) {                     /* the game's own number for it */
         int bank, id = gb_rip_id(&sys, track, &bank);
         int n = snprintf(raw, sizeof raw, "%s $%02X", track < gb_rip_music(&sys) ? "Song" : "Effect", (unsigned)id);
         if (bank >= 0) snprintf(raw + n, sizeof raw - (size_t)n, " bank %d", bank);
@@ -396,7 +430,7 @@ static int write_all(const char *dir, int seconds) {
 
 static int usage(void) {
     fprintf(stderr, "usage: gbs FILE.gbs|GAME.gb|LIST.m3u|FOLDER [track|entry] [-o out.wav|FOLDER/|out.gbs [-s seconds]]\n"
-                    "           [--effects] [--cgb] [--cgb-filter]\n"
+                    "           [--effects] [--rescan] [--cgb] [--cgb-filter]\n"
                     "           [--tone raw|player|speaker] [--lowcut HZ] [--highcut HZ]\n");
     return 2;
 }
@@ -408,6 +442,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) seconds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--effects")) effects = 1;
+        else if (!strcmp(argv[i], "--rescan")) rescan = 1;
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
         else if (!strcmp(argv[i], "--cgb-filter")) cgb_filter = 1;
         else if (!strcmp(argv[i], "--tone") && i + 1 < argc) {

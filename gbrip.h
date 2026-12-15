@@ -32,6 +32,17 @@ int gb_rip(GbSys *s, const uint8_t *rom, size_t size, int sample_rate,
 int gb_rip_music(const GbSys *s);
 int gb_rip_id(const GbSys *s, int track, int *bank);
 
+/* A track's name: "" until a file read by gb_rip_from_text() gives one. */
+const char *gb_rip_name(const GbSys *s, int track);
+
+/* The result as a text file, so that a ROM is searched only once; people can
+ * write names after the songs in it. Returns a malloc'd string or NULL. */
+char *gb_rip_to_text(const GbSys *s);
+/* Read it back for the same ROM; then `s` is as after gb_rip(). Returns the
+ * number of tracks, 0 if the file is for another ROM, or minus the number of
+ * the line that is wrong. `s` is only changed on success. */
+int gb_rip_from_text(GbSys *s, const uint8_t *rom, size_t size, int sample_rate, const char *text);
+
 /* Make a .gbs file of the first `tracks` tracks (at most 255): the game's
  * banks with sound code and data, its memory as the player needs it, and a
  * small driver. Every track is then played back and compared note by note;

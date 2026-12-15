@@ -7,6 +7,7 @@
  */
 #include "../gbtrack.h"
 #include "../gbsys.h"
+#include "../gbrip.h"
 #include "../vgm.h"
 #include "../inflate.h"
 #include "../m3u.h"
@@ -124,6 +125,30 @@ static size_t make_vgm(uint8_t *f) {
     return p;
 }
 
+/* what `gbs` keeps of a ROM's music; those that load are played */
+static void fuzz_songs(int iters) {
+    static uint8_t rom[0x10000];
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < sizeof rom; i++) rom[i] = i < 0x150 ? 0 : (uint8_t)(i % 7 ? rnd() : 0xC9);
+    for (size_t i = 0; i < sizeof rom; i++) h = (h ^ rom[i]) * 16777619u;
+    int n = snprintf((char *)a, sizeof a, "s8-songs 1\n# a comment\nrom 10000 %X\nsong 01 0 - A name\nsong 02 1 2\neffect 7F 0 -\n"
+        "player 300 11250 1 C0EF 0102030405060708\ncall 24000 2 0102030405060708\nset C100 0 0000000000000000\n"
+        "state DFF0 1 1 0 0 0 ABCC 0 0 5 1234\nwram 1FE0 %064d\ncart 7FE0 %064d\nhram 60 %062d\nio 0 %064d\nend\n", (unsigned)h, 1, 2, 3, 4);
+    int loaded = 0;
+    for (int i = 0; i < iters; i++) {
+        size_t m = i ? mutate(a, (size_t)n, b, sizeof b - 1) : (memcpy(b, a, (size_t)n), (size_t)n);
+        b[m] = 0;
+        int tracks = gb_rip_from_text(&sys, rom, sizeof rom, 44100, (const char *)b);
+        if (!i && tracks != 3) { printf("the .songs seed doesn't load: %d\n", tracks); exit(1); }
+        if (tracks <= 0) continue;
+        loaded++;
+        gb_sys_start_track(&sys, (int)(rnd() % (unsigned)tracks));
+        gb_sys_run(&sys, pcm, 4096);
+    }
+    if (loaded < iters / 200) { printf("only %d .songs files loaded\n", loaded); exit(1); }
+    gb_sys_free(&sys);
+}
+
 static void fuzz_vgm(int iters) {
     size_t n = make_vgm(a);
     for (int i = 0; i < iters; i++) {
@@ -198,7 +223,7 @@ int main(int argc, char **argv) {
     if (scale < 1) scale = 1;
     struct { const char *name; void (*fn)(int); int iters; } T[] = {
         { ".s8 songs", fuzz_s8, 3000 }, { ".m3u playlists", fuzz_m3u, 5000 }, { ".gbs files", fuzz_gbs, 1500 },
-        { "ROMs", fuzz_rom, 200 }, { ".vgm files", fuzz_vgm, 3000 }, { "gzip/deflate", fuzz_inflate, 5000 },
+        { "ROMs", fuzz_rom, 200 }, { ".songs files", fuzz_songs, 10000 }, { ".vgm files", fuzz_vgm, 3000 }, { "gzip/deflate", fuzz_inflate, 5000 },
         { "MIDI bytes", fuzz_midi, 2000 }, { ".wav samples", fuzz_wav, 1500 }, { "speech", fuzz_speech, 400 },
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
