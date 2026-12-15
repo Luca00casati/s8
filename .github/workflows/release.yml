@@ -1,16 +1,46 @@
 name: release
 
-# Push a tag like v0.2.0 to build, test and publish ready-to-run downloads:
-#   git tag v0.2.0 && git push origin v0.2.0
+# Every push to main builds and tests on Linux, macOS and Windows, then
+# publishes a release with ready-to-run downloads. Its version is the
+# library's MAJOR.MINOR (gbtrack.h) and this workflow's run number, e.g.
+# v0.1.12. Pushing a tag (git tag v0.2.0 && git push origin v0.2.0)
+# publishes that exact version instead.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.v.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            name="$GITHUB_REF_NAME"
+          else
+            major=$(awk '/define S8_VERSION_MAJOR/ {print $3}' gbtrack.h)
+            minor=$(awk '/define S8_VERSION_MINOR/ {print $3}' gbtrack.h)
+            name="v$major.$minor.$GITHUB_RUN_NUMBER"
+          fi
+          echo "release: $name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
   unix:
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.name }}
     strategy:
       matrix:
         include:
@@ -27,7 +57,7 @@ jobs:
           ./nob test
       - name: Package
         run: |
-          name="s8-${GITHUB_REF_NAME}-${{ matrix.platform }}"
+          name="s8-${VERSION}-${{ matrix.platform }}"
           ./nob dist "$name"
           tar -C dist -czf "$name.tar.gz" "$name"
       - name: Browser player
@@ -36,7 +66,7 @@ jobs:
           sudo apt-get install -y lld
           ./nob web
           test "$(./tests/run_tests --example-hash)" = "$(node tests/web_check.js)"
-          name="s8-${GITHUB_REF_NAME}-web"
+          name="s8-${VERSION}-web"
           mkdir -p "$name" && cp web/index.html web/s8.wasm web/first_song.s8 "$name/"
           zip -r "$name.zip" "$name"
       - uses: actions/upload-artifact@v4
@@ -47,6 +77,7 @@ jobs:
             s8-*-web.zip
 
   windows:
+    needs: version
     runs-on: windows-latest
     defaults:
       run:
@@ -54,6 +85,7 @@ jobs:
     env:
       CC: gcc
       CXX: g++
+      VERSION: ${{ needs.version.outputs.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
@@ -66,7 +98,7 @@ jobs:
           ./nob test
       - name: Package
         run: |
-          name="s8-${GITHUB_REF_NAME}-windows-x86_64"
+          name="s8-${VERSION}-windows-x86_64"
           ./nob dist "$name"
           (cd dist && zip -r "../$name.zip" "$name")
       - uses: actions/upload-artifact@v4
@@ -75,8 +107,10 @@ jobs:
           path: s8-*.zip
 
   publish:
-    needs: [unix, windows]
+    needs: [version, unix, windows]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -86,4 +120,4 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" files/* --title "s8 $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$VERSION" files/* --target "$GITHUB_SHA" --title "s8 $VERSION" --generate-notes --latest
