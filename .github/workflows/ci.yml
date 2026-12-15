@@ -36,6 +36,14 @@ jobs:
           echo "native $native, browser $browser"
           test "$native" = "$browser"
 
+      - name: Browser player in a real Firefox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y pulseaudio      # no sound card here: it makes a null sink
+          pulseaudio --start --exit-idle-time=-1
+          (cd tests/browser && npm ci)
+          node tests/browser/page_test.js
+
       - name: blargg's test ROMs on the emulated CPU
         run: |
           ./nob fetch-roms

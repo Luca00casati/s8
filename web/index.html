@@ -63,99 +63,88 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const LENGTH = 150, FADE = 8, QUIET = 3;           /* GBS: 2:30 per track, 8 s fade, 3 s of silence ends one */
-let wasm = null, ctx = null, node = null, gain = null, analyser = null;
-let tracks = 0, track = 0, kind = 0, playing = false, frames = 0;
+let ctx = null, node = null, analyser = null, starting = null;
+let tracks = 0, state = { playing: false, track: 0, frames: 0 };     /* as last told by worklet.js */
 
-const loaded = fetch("s8.wasm").then(r => {
+const wasm = fetch("s8.wasm").then(r => {
   if (!r.ok) throw new Error("s8.wasm not found: build it with ./nob web");
   return r.arrayBuffer();
-}).then(b => WebAssembly.instantiate(b)).then(r => { wasm = r.instance.exports; });
+});
+wasm.catch(() => {});                               /* reported when something is played */
 
-function str(ptr) {                                 /* a C string from wasm memory */
-  const m = new Uint8Array(wasm.memory.buffer);
-  let e = ptr; while (m[e]) e++;
-  return new TextDecoder("latin1").decode(m.subarray(ptr, e));
-}
-
-function audio() {                                  /* created on the first click (browser rule) */
-  if (ctx) return ctx.resume();
-  ctx = new AudioContext();
-  node = ctx.createScriptProcessor(4096, 0, 2);
-  node.onaudioprocess = render;
+async function start() {                            /* on the first click (browser rule) */
+  if (!window.AudioWorkletNode) throw new Error("this browser has no AudioWorklet here (it needs https or localhost)");
+  if (!ctx) ctx = new AudioContext();
+  ctx.resume();
+  await ctx.audioWorklet.addModule("worklet.js");
+  node = new AudioWorkletNode(ctx, "s8-player",
+    { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { wasm: await wasm } });
   const low = ctx.createBiquadFilter();           /* the "player" tone of ./gbs */
   low.type = "highpass"; low.frequency.value = 90;
   const high = ctx.createBiquadFilter();
   high.type = "lowpass"; high.frequency.value = 13000;
-  gain = ctx.createGain();
   analyser = ctx.createAnalyser(); analyser.fftSize = 2048;
-  node.connect(low); low.connect(high); high.connect(gain); gain.connect(analyser); analyser.connect(ctx.destination);
+  node.connect(low); low.connect(high); high.connect(analyser); analyser.connect(ctx.destination);
+  await new Promise((ready, failed) => {
+    node.onprocessorerror = () => { const e = new Error("the audio worklet stopped"); failed(e); showError(e); };
+    node.port.onmessage = ({ data: m }) => {
+      if (m.ready) ready();
+      if (m.error) { failed(new Error(m.error)); showError(m.error); $("now").style.display = "none"; }
+      if (m.opened) showSong(m.opened);
+      if (m.state) showState(m.state);
+    };
+  });
   requestAnimationFrame(scope);
-  return ctx.resume();
 }
 
-function render(e) {
-  const L = e.outputBuffer.getChannelData(0), R = e.outputBuffer.getChannelData(1), n = L.length;
-  if (!playing || !wasm || !kind) { L.fill(0); R.fill(0); return; }
-  const ptr = wasm.s8_render(n);                     /* call first: memory may grow */
-  const pcm = new Int16Array(wasm.memory.buffer, ptr, 2 * n);
-  let vol = 1;
-  const t = frames / ctx.sampleRate;
-  if (kind === 2 && t > LENGTH) vol = Math.max(0, 1 - (t - LENGTH) / FADE);
-  for (let i = 0; i < n; i++) { L[i] = pcm[2 * i] / 32768 * vol; R[i] = pcm[2 * i + 1] / 32768 * vol; }
-  frames += n;
-  if (kind === 2 && (t > LENGTH + FADE || (t > 1 && wasm.s8_quiet_ms() > QUIET * 1000)))
-    setTimeout(() => go(track + 1 < tracks ? track + 1 : 0));
-  if (kind === 3 && wasm.s8_ended()) setTimeout(() => setPlaying(false));
+function audio() {
+  if (!starting) starting = start().catch(err => { starting = null; throw err; });
+  else if (ctx) ctx.resume();
+  return starting;
 }
 
-function open(bytes, name) {
-  $("err").textContent = "";
-  const p = wasm.s8_input(bytes.length);
-  new Uint8Array(wasm.memory.buffer, p, bytes.length).set(bytes);
-  const n = wasm.s8_open(bytes.length, ctx.sampleRate);
-  if (n < 0) { $("err").textContent = name + ": " + str(wasm.s8_error()); kind = 0; return; }
-  kind = wasm.s8_kind(); tracks = n; frames = 0;
-  const info = [0, 1, 2].map(i => str(wasm.s8_info(i))).filter(s => s.trim());
-  $("title").textContent = info[0] || name;
+function showError(err) { $("err").textContent = String(err && err.message || err); }
+
+function showSong(song) {
+  tracks = song.tracks;
+  const info = song.info.filter(s => s.trim());
+  $("title").textContent = info[0] || song.name;
   $("sub").textContent = info.slice(1).join(" · ");
   const sel = $("tracks");
   sel.innerHTML = "";
-  for (let i = 0; i < n; i++) sel.add(new Option(n > 1 ? "Track " + (i + 1) + " of " + n : "Track 1", i));
-  track = wasm.s8_current();                        /* a .gbs names its first track */
-  sel.value = track;
-  for (const id of ["prev", "next", "tracks"]) $(id).disabled = n < 2;
+  for (let i = 0; i < tracks; i++) sel.add(new Option(tracks > 1 ? "Track " + (i + 1) + " of " + tracks : "Track 1", i));
+  sel.value = song.track;                           /* a .gbs names its first track */
+  for (const id of ["prev", "next", "tracks"]) $(id).disabled = tracks < 2;
   $("now").style.display = "block";
-  setPlaying(true);
 }
 
-function go(t) {
-  if (!kind || t < 0 || t >= tracks) return;
-  track = t; frames = 0;
-  wasm.s8_track(t);
-  $("tracks").value = t;
-  setPlaying(true);
-}
-
-function setPlaying(on) {
-  playing = on;
-  $("play").textContent = on ? "Pause" : "Play";
-  $("play").setAttribute("aria-label", on ? "Pause" : "Play");
+function showState(s) {
+  if (s.track !== state.track) $("tracks").value = s.track;
+  state = s;
+  const label = s.playing ? "Pause" : "Play", sec = Math.floor(s.frames / ctx.sampleRate);
+  if ($("play").textContent !== label) { $("play").textContent = label; $("play").setAttribute("aria-label", label); }
+  $("time").textContent = Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
 }
 
 async function load(getBytes, name) {
+  $("err").textContent = "";
   try {
     await audio();
-    await loaded;
-    open(new Uint8Array(await getBytes()), name);
-  } catch (err) { $("err").textContent = String(err.message || err); }
+    node.port.postMessage({ open: new Uint8Array(await getBytes()), name });
+  } catch (err) { showError(err); }
 }
 
+function go(t) { if (node && t >= 0 && t < tracks) { ctx.resume(); node.port.postMessage({ track: t }); } }
+
 $("file").onchange = e => { const f = e.target.files[0]; if (f) load(() => f.arrayBuffer(), f.name); };
-$("example").onclick = () => load(() => fetch("first_song.s8").then(r => r.arrayBuffer()), "first_song.s8");
-$("play").onclick = () => { if (kind) { audio(); setPlaying(!playing); } };
-$("prev").onclick = () => go(track - 1);
-$("next").onclick = () => go(track + 1);
+$("example").onclick = () => load(async () => {
+  const r = await fetch("first_song.s8");
+  if (!r.ok) throw new Error("first_song.s8 not found: build it with ./nob web");
+  return r.arrayBuffer();
+}, "first_song.s8");
+$("play").onclick = () => { ctx.resume(); node.port.postMessage({ playing: !state.playing }); };
+$("prev").onclick = () => go(state.track - 1);
+$("next").onclick = () => go(state.track + 1);
 $("tracks").onchange = e => go(Number(e.target.value));
 const drop = $("drop");
 drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
@@ -166,7 +155,7 @@ drop.ondrop = e => {
   if (f) load(() => f.arrayBuffer(), f.name);
 };
 
-function scope() {                                  /* waveform, and the time */
+function scope() {                                  /* waveform */
   const c = $("scope"), g = c.getContext("2d"), css = getComputedStyle(document.documentElement);
   const data = new Float32Array(analyser.fftSize);
   analyser.getFloatTimeDomainData(data);
@@ -178,8 +167,6 @@ function scope() {                                  /* waveform, and the time */
     i ? g.lineTo(x, y) : g.moveTo(x, y);
   }
   g.stroke();
-  const s = Math.floor(frames / (ctx ? ctx.sampleRate : 44100));
-  $("time").textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   requestAnimationFrame(scope);
 }
 </script>

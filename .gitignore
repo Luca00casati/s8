@@ -21,3 +21,4 @@ tests/fuzz
 dist/
 web/s8.wasm
 web/first_song.s8
+node_modules/

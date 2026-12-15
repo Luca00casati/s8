@@ -13,7 +13,8 @@ new Uint8Array(w.memory.buffer, at, song.length).set(song);
 if (w.s8_open(song.length, 44100) !== 1) { console.error("could not open the example song"); process.exit(1); }
 let h = 2166136261;
 for (let done = 0; done < 2 * 44100; ) {
-  const n = Math.min(4096, 2 * 44100 - done);
+  // 128 frames at a time, like web/worklet.js
+  const n = Math.min(128, 2 * 44100 - done);
   const ptr = w.s8_render(n);
   const q = new Uint8Array(w.memory.buffer, ptr, n * 4);
   for (let i = 0; i < q.length; i++) { h ^= q[i]; h = Math.imul(h, 16777619) >>> 0; }

@@ -186,15 +186,19 @@ cd web && python3 -m http.server 8000      # then open http://localhost:8000
 It is compiled with plain **clang** for `wasm32`: no Emscripten, no WASI.
 `web/libc.c` is the whole C library it needs (string functions, an arena
 allocator, `snprintf`); the module imports nothing. Needs clang and `lld`
-(`wasm-ld`), e.g. `apt install clang lld`. The page is one HTML file with
-no dependencies; audio goes through Web Audio with the same 90 Hz / 13 kHz
-"player" tone as `./gbs`.
+(`wasm-ld`), e.g. `apt install clang lld`. The page has no
+dependencies. The emulator runs on the audio thread (`web/worklet.js`, an
+AudioWorklet), so a busy page doesn't interrupt the sound, and goes through
+Web Audio with the same 90 Hz / 13 kHz "player" tone as `./gbs`.
 
 The browser build sounds exactly like the native one: CI renders the
-example song in both and compares (`tests/web_check.js`). Releases include
+example song in both and compares (`tests/web_check.js`). CI also clicks
+through the page in a real Firefox (`tests/browser/page_test.js`; to run it:
+`./nob web`, `npm ci` in `tests/browser`, then `node
+tests/browser/page_test.js`). Releases include
 it as `s8-VERSION-web.zip`, ready to put on any static web host. Opening
-`index.html` straight from disk does not work: browsers only load
-WebAssembly over http(s).
+`index.html` straight from disk does not work, nor does plain `http://` from
+another machine: browsers only allow AudioWorklet over https or on localhost.
 
 ## Exporting songs (`.vgm`, `.gbs`, `.gb`)
 

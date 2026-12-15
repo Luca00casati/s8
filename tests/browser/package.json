@@ -1,0 +1,8 @@
+{
+  "name": "s8-browser-test",
+  "private": true,
+  "description": "Plays web/ in a real Firefox: see page_test.js",
+  "devDependencies": {
+    "puppeteer-core": "^24.43.1"
+  }
+}
