@@ -102,11 +102,17 @@ jobs:
       - name: Build and test with ${{ matrix.compiler }}
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          ${{ matrix.bootstrap }} || exit /b 1
-          .\nob fetch-sdl2 || exit /b 1
-          .\nob || exit /b 1
-          .\nob test || exit /b 1
-          if not exist gb.exe exit /b 1
+          (${{ matrix.bootstrap }} && .\nob fetch-sdl2 && .\nob && .\nob test && dir /b gb.exe) > build.log 2>&1
+          set result=%errorlevel%
+          type build.log
+          exit /b %result%
+
+      - name: What went wrong
+        if: failure()
+        shell: pwsh
+        run: |
+          $lines = Get-Content build.log | Where-Object { $_ -notmatch '^\[INFO\]' } | Select-Object -Last 40
+          Write-Output ("::error title=${{ matrix.compiler }}::" + ($lines -join '%0A'))
 
   # the browser player: built, compared with the native build, and tried in Firefox
   web:
