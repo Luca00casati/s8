@@ -12,7 +12,8 @@ emulator, in plain C99.
   sample drum kits, live mode.
 - **`.s8`**: a plain-text song format you can read, diff and write by hand.
 - **`editor`**: a terminal tracker editor: edit while the song plays.
-- **`play`**: a minimal real-time player with keyboard jamming.
+- **`play`**: a minimal real-time player with keyboard jamming. `./play sound.wav`
+  plays a `.wav`, such as one from `./song`.
 - **`gbcpu` / `gbsys`**: the whole Game Boy and Game Boy Color: CPU (SM83,
   M-cycle accurate), picture, memory, cartridges, timer, interrupts.
 - **`gb`**: play games: a window, sound, keyboard and game controllers (SDL2).

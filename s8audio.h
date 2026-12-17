@@ -26,6 +26,13 @@ typedef struct {
 int  s8a_start(const GbtSong *song, int sample_rate, const char **device_name);
 void s8a_close(void);
 
+/* Instead of a song: play interleaved stereo int16 `pcm` once (a .wav),
+ * then silence. `pcm` must stay valid until s8a_close(). s8a_pcm_pos() is
+ * the number of frames played so far. Returns 0 or -1. */
+int  s8a_start_pcm(const int16_t *pcm, int frames, int rate, const char **device_name);
+int  s8a_pcm_pos(void);
+void s8a_pcm_pause(int paused);
+
 /* Send pending song edits. Call after edits (commands below call it too).
  * Returns 1 if everything was sent, 0 if the queue was full (try again). */
 int  s8a_sync(void);

@@ -191,6 +191,16 @@ static void test_wav_loader(void) {
     int len = song.kits[0].length[3];
     CHECK(len >= GBT_KIT_RATE / 10 - 2 && len <= GBT_KIT_RATE / 10 + 2, "resampled length %d", len);
     CHECK(gbt_kit_load_wav(&song, 0, 4, "does-not-exist.wav") == -1, "missing file fails");
+
+    /* gbt_write_wav -> gbt_read_wav round trip (what ./play reads) */
+    int16_t st[8] = { 1, -1, 32767, -32768, 1234, -4321, 0, 7 }, *back = NULL;
+    int rate = 0;
+    CHECK(gbt_write_wav(path, st, 4, 32000) == 0, "write wav");
+    int n = gbt_read_wav(path, &back, &rate);
+    remove(path);
+    CHECK(n == 4 && rate == 32000 && back && !memcmp(back, st, sizeof st), "wav round trip (%d frames)", n);
+    free(back);
+    CHECK(gbt_read_wav("does-not-exist.wav", &back, &rate) == -1 && !back, "read missing wav fails");
 }
 
 static void test_random_z(void) {

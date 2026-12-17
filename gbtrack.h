@@ -197,7 +197,7 @@ void gbt_kit_clear(GbtSong *s, int kit);
  * its space reclaimed. Returns 0, or -1 if the kit is full or arguments
  * are bad. */
 int  gbt_kit_sample(GbtSong *s, int kit, int slot, const int16_t *pcm, int len, int rate);
-/* Same, from a PCM .wav file (8/16-bit, mono or stereo). The slot is named
+/* Same, from a .wav file (anything gbt_read_wav reads; stereo is mixed). The slot is named
  * after the file (first 3 letters/digits, upper case). */
 int  gbt_kit_load_wav(GbtSong *s, int kit, int slot, const char *path);
 /* Name a slot (up to 3 characters, shown instead of the note). */
@@ -306,6 +306,11 @@ int  gbt_render_song(const GbtSong *s, int rate, int model, int loops,
                      unsigned channel_mask, int16_t **pcm);
 /* Write interleaved stereo int16 as a .wav file. Returns 0 or -1. */
 int  gbt_write_wav(const char *path, const int16_t *pcm, int frames, int rate);
+/* Read a .wav file (PCM 8/16/24/32-bit or 32-bit float, any channel count)
+ * as interleaved stereo int16: channels 1 and 2, mono on both. *pcm gets
+ * the samples (free() it), *rate the sample rate. Returns the number of
+ * frames, or -1 if the file is missing, not a .wav or an unsupported one. */
+int  gbt_read_wav(const char *path, int16_t **pcm, int *rate);
 
 /* ---------------- export (gbtexport.c) ---------------- */
 /* The song played once through, looping back to the start, as a .vgm

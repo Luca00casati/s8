@@ -445,6 +445,44 @@ int s8a_start(const GbtSong *song, int rate, const char **device_name) {
     return 0;
 }
 
+/* ---- plain PCM playback (a .wav), on its own device ---- */
+static const int16_t *pcm_data;
+static int pcm_frames;
+static atomic_int pcm_at;                         /* frames played, audio thread */
+
+static void pcm_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
+    (void)dev; (void)in;
+    int at = atomic_load_explicit(&pcm_at, memory_order_relaxed);
+    int n = pcm_frames - at < (int)frames ? pcm_frames - at : (int)frames;
+    if (n > 0) memcpy(out, pcm_data + 2 * (size_t)at, (size_t)n * 4);
+    else n = 0;
+    memset((int16_t *)out + 2 * n, 0, ((size_t)frames - (size_t)n) * 4);
+    atomic_store_explicit(&pcm_at, at + n, memory_order_release);
+}
+
+int s8a_start_pcm(const int16_t *pcm, int frames, int rate, const char **device_name) {
+    pcm_data = pcm;
+    pcm_frames = frames;
+    atomic_store(&pcm_at, 0);
+    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+    cfg.playback.format   = ma_format_s16;
+    cfg.playback.channels = 2;
+    cfg.sampleRate        = (ma_uint32)rate;  /* miniaudio converts if the device can't */
+    cfg.dataCallback      = pcm_cb;
+    if (ma_device_init(NULL, &cfg, &device) != MA_SUCCESS) return -1;
+    device_open = 1;
+    if (ma_device_start(&device) != MA_SUCCESS) { s8a_close(); return -1; }
+    if (device_name) *device_name = device.playback.name;
+    return 0;
+}
+
+int s8a_pcm_pos(void) { return atomic_load_explicit(&pcm_at, memory_order_acquire); }
+
+void s8a_pcm_pause(int paused) {
+    if (!device_open) return;
+    if (paused) ma_device_stop(&device); else ma_device_start(&device);
+}
+
 void s8a_close(void) {
     midi_close();
     if (device_open) ma_device_uninit(&device);

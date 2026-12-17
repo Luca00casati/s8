@@ -318,7 +318,24 @@ static uint32_t rd_le(const uint8_t *p, int n) {
     return v;
 }
 
-int gbt_kit_load_wav(GbtSong *s, int kit, int slot, const char *path) {
+/* one sample of a PCM or float .wav as int16 */
+static int16_t wav_sample(const uint8_t *p, int bits, int is_float) {
+    if (is_float) {                               /* IEEE 754 single, little-endian */
+        union { uint32_t u; float f; } v = { rd_le(p, 4) };
+        float x = v.f * 32768.0f;
+        return (int16_t)(x != x ? 0 : x >= 32767.0f ? 32767 : x <= -32768.0f ? -32768 : (int)x);
+    }
+    switch (bits) {
+    case 8:  return (int16_t)((p[0] - 128) * 256);
+    case 16: return (int16_t)rd_le(p, 2);
+    case 24: return (int16_t)rd_le(p + 1, 2);
+    default: return (int16_t)rd_le(p + 2, 2);     /* 32 */
+    }
+}
+
+int gbt_read_wav(const char *path, int16_t **pcm, int *rate) {
+    *pcm = NULL;
+    *rate = 0;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     fseek(f, 0, SEEK_END);
@@ -329,44 +346,56 @@ int gbt_kit_load_wav(GbtSong *s, int kit, int slot, const char *path) {
     fclose(f);
     if (!ok || memcmp(buf, "RIFF", 4) || memcmp(buf + 8, "WAVE", 4)) { free(buf); return -1; }
 
-    int fmt = 0, chans = 0, rate = 0, bits = 0, ret = -1;
+    int fmt = 0, chans = 0, srate = 0, bits = 0, ret = -1;
     for (long pos = 12; pos + 8 <= size; ) {
         uint32_t csize = rd_le(buf + pos + 4, 4);
         const uint8_t *d = buf + pos + 8;
         if (pos + 8 + (long)csize > size) csize = (uint32_t)(size - pos - 8);
         if (!memcmp(buf + pos, "fmt ", 4) && csize >= 16) {
             fmt = (int)rd_le(d, 2); chans = (int)rd_le(d + 2, 2);
-            rate = (int)rd_le(d + 4, 4); bits = (int)rd_le(d + 14, 2);
-        } else if (!memcmp(buf + pos, "data", 4) && fmt == 1 && chans > 0 &&
-                   (bits == 8 || bits == 16)) {
+            srate = (int)rd_le(d + 4, 4); bits = (int)rd_le(d + 14, 2);
+            if (fmt == 0xFFFE && csize >= 26) fmt = (int)rd_le(d + 24, 2);   /* EXTENSIBLE */
+        } else if (!memcmp(buf + pos, "data", 4)) {
+            int is_float = fmt == 3 && bits == 32;
+            if (!((fmt == 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) || is_float) ||
+                chans <= 0 || srate <= 0) break;
             int bps = bits / 8, frames = (int)(csize / (uint32_t)(bps * chans));
-            int16_t *mono = frames > 0 ? malloc((size_t)frames * sizeof *mono) : NULL;
-            if (mono) {
+            int16_t *out = frames > 0 ? malloc((size_t)frames * 2 * sizeof *out) : NULL;
+            if (out) {                            /* channels 1 and 2 (mono: both) */
                 for (int i = 0; i < frames; i++) {
-                    int sum = 0;
-                    for (int c = 0; c < chans; c++) {
-                        const uint8_t *smp = d + ((size_t)i * chans + c) * bps;
-                        sum += bits == 8 ? (smp[0] - 128) * 256 : (int16_t)rd_le(smp, 2);
-                    }
-                    mono[i] = (int16_t)(sum / chans);
+                    const uint8_t *fr = d + (size_t)i * chans * bps;
+                    out[2 * i]     = wav_sample(fr, bits, is_float);
+                    out[2 * i + 1] = chans > 1 ? wav_sample(fr + bps, bits, is_float) : out[2 * i];
                 }
-                ret = gbt_kit_sample(s, kit, slot, mono, frames, rate);
-                if (!ret) {                          /* name after the file */
-                    const char *base = strrchr(path, '/');
-                    char nm[4] = {0};
-                    int j = 0;
-                    for (const char *q = base ? base + 1 : path; *q && *q != '.' && j < 3; q++)
-                        if ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))
-                            nm[j++] = *q;
-                    gbt_kit_name(s, kit, slot, nm);
-                }
-                free(mono);
+                *pcm = out;
+                *rate = srate;
+                ret = frames;
             }
             break;
         }
         pos += 8 + (long)csize + (csize & 1);
     }
     free(buf);
+    return ret;
+}
+
+int gbt_kit_load_wav(GbtSong *s, int kit, int slot, const char *path) {
+    int16_t *pcm;
+    int rate, frames = gbt_read_wav(path, &pcm, &rate);
+    if (frames <= 0) { free(pcm); return -1; }
+    for (int i = 0; i < frames; i++)              /* mono, in place */
+        pcm[i] = (int16_t)((pcm[2 * i] + pcm[2 * i + 1]) / 2);
+    int ret = gbt_kit_sample(s, kit, slot, pcm, frames, rate);
+    free(pcm);
+    if (!ret) {                                   /* name after the file */
+        const char *base = strrchr(path, '/');
+        char nm[4] = {0};
+        int j = 0;
+        for (const char *q = base ? base + 1 : path; *q && *q != '.' && j < 3; q++)
+            if ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))
+                nm[j++] = *q;
+        gbt_kit_name(s, kit, slot, nm);
+    }
     return ret;
 }
 

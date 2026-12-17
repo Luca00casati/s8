@@ -5,6 +5,7 @@
  * Build: ./nob
  * Run:   ./play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]] [--midi-list]
  *        (no file = built-in demo; --seconds = no UI, just play N seconds)
+ *        ./play sound.wav   plays a .wav (e.g. from ./song) once: space pause, q quit
  *
  * Keys:  space play/stop    1-4 mute PU1/PU2/WAV/NOI    q quit
  *        z s x d c v g b h n j m ,  piano (C..C)   - =  octave down/up
@@ -61,6 +62,52 @@ static void queue_scene(int row) {
         s8a_live_queue(ch, song.song[row][ch] != GBT_NONE ? row : GBT_LIVE_STOP);
 }
 
+/* a RIFF/WAVE file, whatever its name */
+static int is_wav(const char *path) {
+    unsigned char h[12] = {0};
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(h, 1, sizeof h, f);
+    fclose(f);
+    return n == sizeof h && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4);
+}
+
+/* play a .wav once; space pauses, q quits */
+static int play_wav(const char *path, int seconds) {
+    int16_t *pcm;
+    int rate, frames = gbt_read_wav(path, &pcm, &rate);
+    if (frames < 0) {
+        fprintf(stderr, "%s: can't read this .wav (play reads PCM 8/16/24/32-bit and 32-bit float)\n", path);
+        return 1;
+    }
+    const char *dev = NULL;
+    if (s8a_start_pcm(pcm, frames, rate, &dev)) { free(pcm); fprintf(stderr, "could not open an audio device\n"); return 1; }
+    printf("playing %s (%.2f s, %d Hz) on: %s\n", path, (double)frames / rate, rate, dev);
+    if (seconds > 0 || !term_is_tty()) {          /* headless: to the end, or N seconds */
+        int waited = 0;
+        while (s8a_pcm_pos() < frames && (seconds <= 0 || waited < seconds * 1000)) {
+            term_sleep_ms(20);
+            waited += 20;
+        }
+    } else {
+        puts("space pause  q quit");
+        raw_enable();
+        int paused = 0;
+        for (;;) {
+            int c = get_key(50), at = s8a_pcm_pos();
+            if (c == 'q' || at >= frames) break;
+            if (c == ' ') s8a_pcm_pause(paused = !paused);
+            printf("\r\x1b[K%s %.2f / %.2f s", paused ? "PAUSE" : "PLAY ", (double)at / rate, (double)frames / rate);
+            fflush(stdout);
+        }
+        printf("\r\x1b[K");
+    }
+    term_sleep_ms(100);                           /* let the device play its last buffer */
+    s8a_close();
+    free(pcm);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int seconds = 0, cgb = 0, sync = 0;
     const char *file = NULL, *midi = NULL;
@@ -71,9 +118,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--midi-list")) { if (!s8a_midi_list()) puts("no MIDI inputs found"); return 0; }
         else if (!strcmp(argv[i], "--midi-sync")) sync = 1;
         else if (argv[i][0] != '-' && !file) file = argv[i];
-        else { fprintf(stderr, "usage: play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]] [--midi-list]\n"); return 2; }
+        else { fprintf(stderr, "usage: play [song.s8 | sound.wav] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]] [--midi-list]\n"); return 2; }
     }
 
+    if (file && is_wav(file)) return play_wav(file, seconds);
     if (file) {
         char err[128];
         if (gbt_song_load(&song, file, err, sizeof err)) { fprintf(stderr, "%s: %s\n", file, err); return 1; }
