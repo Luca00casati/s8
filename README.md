@@ -210,8 +210,8 @@ selection; a track that loops forever ends after its music has repeated once),
 picked from disk. Files never leave the browser.
 
 A ROM is played as a game, with the keyboard, a controller or buttons on a
-touch screen; "Keys and controllers" on the page lists them (F is fast, R
-rewinds, S and L save and load the state). What the game saves and one save
+touch screen; "Keys and controllers" on the page lists them (F is fast, S and L
+save and load the state). What the game saves and one save
 state are kept in the browser. "Download save" gives the usual `.sav` file, and
 opening a `.sav` while its game runs uses it. A game in a hidden tab is paused.
 

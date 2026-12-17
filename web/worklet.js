@@ -6,7 +6,7 @@
 // and it answers with {ready}, {opened}, {error} and, about 20 times a
 // second, {state: {playing, track, frames}}.
 // A game to play: {game: Uint8Array, name, key, sav}, then {keys: buttons held},
-// {playing}, {fast: bool}, {rewind: bool}, {colors}, {restart}, {saveState},
+// {playing}, {fast: bool}, {colors}, {restart}, {saveState},
 // {loadState: Uint8Array}, {flush} (answer: {flushed}) and, to use its memory again, {used: ArrayBuffer}.
 // Answers: {game: {...}}, {picture: ArrayBuffer}, and with the game's key
 // {sav: Uint8Array} after the game has saved, {saved: Uint8Array}; {note: text}.
@@ -25,7 +25,6 @@ class S8Player extends AudioWorkletProcessor {
     this.fadeAt = LENGTH;
     this.spare = [];                        // memory for pictures
     this.pictures = this.dirty = 0;
-    this.rewinding = false;
     this.port.onmessage = e => {
       try { this.command(e.data); }
       catch (err) { this.fail(err); }
@@ -76,7 +75,7 @@ class S8Player extends AudioWorkletProcessor {
       used = w.s8_load_save(m.sav.length, Date.now() / 1000) === 0;
     }
     this.kind = GAME; this.key = m.key; this.tracks = 1; this.track = this.frames = this.dirty = 0;
-    this.pictures = -1; this.rewinding = false; this.playing = true;
+    this.pictures = -1; this.playing = true;
     this.port.postMessage({ game: { name: m.name, title: this.str(w.s8_info(0)), note: m.sav && !used ? "This isn't a save of this game." : this.str(w.s8_info(1)) } });
     if (m.imported && used) this.port.postMessage({ sav: this.take(w.s8_battery(), w.s8_save(Date.now() / 1000)), key: this.key });
     this.report();
@@ -86,7 +85,6 @@ class S8Player extends AudioWorkletProcessor {
     const w = this.wasm;
     if (m.keys !== undefined) w.s8_keys(m.keys);
     else if (m.fast !== undefined) w.s8_fast(m.fast ? 1 : 0);
-    else if (m.rewind !== undefined) { this.rewinding = m.rewind; w.s8_rewind(m.rewind ? 1 : 0); }
     else if (m.colors) w.s8_colors();
     else if (m.restart) { w.s8_restart(); this.playing = true; this.report(); }
     else if (m.saveState) {
@@ -150,7 +148,7 @@ class S8Player extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs) {
-    if (!this.playing && !(this.kind === GAME && this.rewinding)) return true;     // outputs start out silent
+    if (!this.playing) return true;     // outputs start out silent
     try { this.render(outputs[0][0], outputs[0][1]); }
     catch (err) { this.fail(err); }
     return true;

@@ -80,7 +80,6 @@
     </div>
     <div class="row">
       <button id="gplay">Pause</button>
-      <button class="ghost" id="rewind">Rewind (hold)</button>
       <button class="ghost" id="savestate">Save state</button>
       <button class="ghost" id="loadstate">Load state</button>
       <button class="ghost" id="full">Full screen</button>
@@ -100,7 +99,6 @@
         <tr><td>A, B</td><td>X, Z</td><td>A or Y, B or X</td></tr>
         <tr><td>Start</td><td>Enter</td><td>Start</td></tr>
         <tr><td>Select</td><td>right Shift, Backspace</td><td>Back</td></tr>
-        <tr><td>Rewind (hold)</td><td>R</td><td>left trigger</td></tr>
         <tr><td>Fast (hold)</td><td>F</td><td>right shoulder</td></tr>
         <tr><td>Pause</td><td>P</td><td>left shoulder</td></tr>
         <tr><td>Save, load state</td><td>S, L</td><td>press left, right stick</td></tr>
@@ -417,7 +415,7 @@ function showGame(g) {
 /* buttons, from the keyboard, controllers and the touch buttons */
 const KEYS = { ArrowRight: 1, ArrowLeft: 2, ArrowUp: 4, ArrowDown: 8, KeyX: 16, KeyZ: 32, ShiftRight: 64, Backspace: 64, Enter: 128, NumpadEnter: 128 };
 const down = new Set(), touches = new Map();
-let sent = {}, padWas = {}, rewindHeld = false;
+let sent = {}, padWas = {};
 function gamepads() {
   const r = { keys: 0 };
   for (const p of navigator.getGamepads ? navigator.getGamepads() : []) {
@@ -429,12 +427,12 @@ function gamepads() {
     for (const i in map) if (on(i)) r.keys |= map[i];
     const x = p.axes[0] || 0, y = p.axes[1] || 0;
     r.keys |= (x > 0.4 ? 1 : x < -0.4 ? 2 : 0) | (y > 0.4 ? 8 : y < -0.4 ? 4 : 0);
-    if (p.mapping === "standard") { r.pause |= on(4); r.fast |= on(5); r.rewind |= on(6); r.save |= on(10); r.load |= on(11); }
+    if (p.mapping === "standard") { r.pause |= on(4); r.fast |= on(5); r.save |= on(10); r.load |= on(11); }
   }
   return r;
 }
 function buttons() {                                /* tell the game what changed */
-  const pad = gamepads(), now = { keys: pad.keys, fast: !!pad.fast || down.has("KeyF"), rewind: !!pad.rewind || down.has("KeyR") || rewindHeld };
+  const pad = gamepads(), now = { keys: pad.keys, fast: !!pad.fast || down.has("KeyF") };
   for (const k of down) now.keys |= KEYS[k] || 0;
   for (const k of touches.values()) now.keys |= k;
   if ((now.keys & 3) === 3) now.keys &= ~3;         /* a real cross can't do these */
@@ -460,13 +458,13 @@ window.addEventListener("keydown", e => {
   const at = e.target.closest ? e.target.closest("button, select, summary, a, input") : null;
   if (at && /Enter$|^Space$/.test(e.code)) return;       /* that presses the button on the page */
   const act = { KeyP: pause, KeyC: () => tell({ colors: true }), KeyS: () => tell({ saveState: true }), KeyL: loadState }[e.code];
-  if (!KEYS[e.code] && e.code !== "KeyF" && e.code !== "KeyR" && !act) return;
+  if (!KEYS[e.code] && e.code !== "KeyF" && !act) return;
   e.preventDefault();
   if (e.repeat) return;
   if (act) act(); else { down.add(e.code); buttons(); }
 });
 window.addEventListener("keyup", e => { if (down.delete(e.code) && inGame()) buttons(); });
-window.addEventListener("blur", () => { down.clear(); touches.clear(); rewindHeld = false; });
+window.addEventListener("blur", () => { down.clear(); touches.clear(); });
 
 const cross = $("cross");
 function touch(e) {
@@ -481,9 +479,9 @@ function touch(e) {
   buttons();
 }
 $("touch").onpointerdown = $("touch").onpointermove = touch;
-window.addEventListener("pointerup", e => { rewindHeld = false; touches.delete(e.pointerId); });
-window.addEventListener("pointercancel", e => { rewindHeld = false; touches.delete(e.pointerId); });
-$("touch").oncontextmenu = $("rewind").oncontextmenu = e => e.preventDefault();
+window.addEventListener("pointerup", e => { touches.delete(e.pointerId); });
+window.addEventListener("pointercancel", e => { touches.delete(e.pointerId); });
+$("touch").oncontextmenu = e => e.preventDefault();
 
 /* after a click the keys go to the game again */
 for (const [id, run] of Object.entries({
@@ -501,9 +499,6 @@ for (const [id, run] of Object.entries({
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   } })) $(id).onclick = e => { run(); if (e.detail) $("lcd").focus({ preventScroll: true }); };
-$("rewind").onpointerdown = () => { rewindHeld = true; };
-$("rewind").onkeydown = e => { if (e.code === "Space") rewindHeld = true; };
-$("rewind").onkeyup = () => { rewindHeld = false; };
 $("music").onclick = () => load(() => source.bytes, source.name, source.url, undefined, true);
 $("playgame").onclick = () => load(() => source.bytes, source.name, source.url);
 

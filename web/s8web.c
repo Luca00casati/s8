@@ -113,12 +113,10 @@ EXPORT(s8_track) void s8_track(int t) {
 }
 
 /* ---- playing a game: s8_input() as above, then s8_game(); s8_render() runs it ---- */
-#define REWIND_MEMORY (16 << 20)
 #define FAST 4
-static GbRewind history;
 static uint16_t screen[GB_SCREEN_W * GB_SCREEN_H];
 static uint32_t picture[GB_SCREEN_W * GB_SCREEN_H], rgba[2][32768];
-static int pictures, held, tapped, fast, rewinding, palette, lcd_colors = 1;
+static int pictures, held, tapped, fast, palette, lcd_colors = 1;
 static uint64_t seen, shown_at;
 static uint8_t battery[GB_SAVE_MAX], *state;
 
@@ -136,11 +134,9 @@ EXPORT(s8_game) int s8_game(int n, int sample_rate) {
     err[0] = 0;
     for (int i = 0; i < 3; i++) info[i][0] = 0;
     memset(&sys, 0, sizeof sys);
-    memset(&history, 0, sizeof history);
     if (!input || n < 0x8000 || n > 8 << 20 || gb_sys_load_rom(&sys, input, (size_t)n, rate)) { snprintf(err, sizeof err, "not a Game Boy ROM"); return -1; }
     state = malloc(gb_state_save(&sys, NULL));
     if (!state) { snprintf(err, sizeof err, "out of memory"); return -1; }
-    gb_rewind_init(&history, REWIND_MEMORY);                   /* without memory: no rewinding */
     for (int i = 0; i < 16 && sys.rom[0x134 + i] >= 0x20 && sys.rom[0x134 + i] < 0x7F; i++) { info[0][i] = (char)sys.rom[0x134 + i]; info[0][i + 1] = 0; }
     if (!gb_sys_supported(&sys)) copy_info(info[1], "This cartridge has hardware that s8 doesn't know: the game may not work");
     if (!rgba[0][0])
@@ -151,7 +147,7 @@ EXPORT(s8_game) int s8_game(int n, int sample_rate) {
     sys.screen = screen;
     set_colors();
     kind = K_GAME;
-    held = tapped = fast = rewinding = 0;
+    held = tapped = fast = 0;
     new_picture();
     return 0;
 }
@@ -159,7 +155,6 @@ EXPORT(s8_game) int s8_game(int n, int sample_rate) {
 /* buttons held from now on; one that is only tapped still reaches the game */
 EXPORT(s8_keys) void s8_keys(int keys) { held = keys; tapped |= keys; }
 EXPORT(s8_fast) void s8_fast(int on) { fast = on; }
-EXPORT(s8_rewind) void s8_rewind(int on) { rewinding = on; }
 EXPORT(s8_restart) void s8_restart(void) { if (kind == K_GAME) gb_sys_restart(&sys); }
 EXPORT(s8_colors) void s8_colors(void) {                       /* the next ones */
     if (sys.color) lcd_colors = !lcd_colors;
@@ -179,23 +174,18 @@ EXPORT(s8_load_save) int s8_load_save(int n, double now) { if (n <= 0 || n > GB_
 EXPORT(s8_state) uint8_t *s8_state(void) { return state; }
 EXPORT(s8_state_size) int s8_state_size(void) { return (int)gb_state_save(&sys, NULL); }
 EXPORT(s8_save_state) void s8_save_state(void) { gb_state_save(&sys, state); }
-EXPORT(s8_load_state) int s8_load_state(int n) {
-    gb_rewind_push(&history, &sys);                            /* loaded by mistake? rewind */
-    return gb_state_load(&sys, state, (size_t)n);
-}
+EXPORT(s8_load_state) int s8_load_state(int n) { return gb_state_load(&sys, state, (size_t)n); }
 
 static void run_game(int16_t *out, int frames) {
     while (frames > 0) {
         int n = rate / 3000 < frames ? rate / 3000 : frames;   /* about 3 lines: a picture is taken before the next begins */
         for (int k = fast ? FAST : 1; k > 0; k--) {
             gb_sys_run(&sys, out, n);
-            if (fast || rewinding) memset(out, 0, sizeof *out * 2 * (size_t)n);
+            if (fast) memset(out, 0, sizeof *out * 2 * (size_t)n);
             if (sys.video_frames == seen && sys.real_clock - shown_at < GB_FRAME_CLOCKS + 10 * GB_LINE_CLOCKS) continue;
             new_picture();
-            if (rewinding && gb_rewind_pop(&history, &sys) >= 0) { shown_at = sys.real_clock; continue; }
             gb_sys_set_keys(&sys, held | tapped);
             tapped = 0;
-            if (pictures & 1) gb_rewind_push(&history, &sys);
         }
         out += 2 * n;
         frames -= n;

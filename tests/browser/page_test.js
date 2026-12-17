@@ -201,12 +201,6 @@ async function main() {
     await screen("S saves the state", v => v.note === "State saved.");
     await page.keyboard.press("Enter");
     await screen("Start", gray);
-    await new Promise(r => setTimeout(r, 500));
-    await page.keyboard.down("r");
-    await screen("R rewinds to before it", white);
-    await page.keyboard.up("r");
-    await page.keyboard.press("Enter");
-    await screen("Start again", gray);
     await page.keyboard.press("l");
     await screen("L loads the state", v => white(v) && v.note === "State loaded.");
     await page.keyboard.press("p");
