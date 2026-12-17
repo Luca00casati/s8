@@ -57,6 +57,7 @@ jobs:
 
       - uses: msys2/setup-msys2@v2
         with:
+          cache: false              # 75 MB a cache, a new one on every package update
           msystem: MINGW64
           install: mingw-w64-x86_64-gcc curl
 
