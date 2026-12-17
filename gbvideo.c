@@ -115,8 +115,38 @@ void gb_video_sync(GbSys *s) {
     if (x > s->drawn) draw(s, x);
 }
 
+/* x^e for 0 <= x, without libm: exp(e ln x) as series */
+static double power(double x, double e) {
+    if (x <= 0) return 0;
+    int k = 0;
+    while (x > 2) { x /= 2; k++; }
+    while (x < 1) { x *= 2; k--; }
+    double y = (x - 1) / (x + 1), y2 = y * y, t = y, ln = 0;
+    for (int i = 1; i < 40; i += 2) { ln += t / i; t *= y2; }
+    double v = e * (2 * ln + k * 0.6931471805599453), s = 1;
+    int halves = 0;
+    while (v > 0.5 || v < -0.5) { v /= 2; halves++; }
+    t = 1;
+    for (int i = 1; i < 20; i++) { t *= v / i; s += t; }
+    while (halves--) s *= s;
+    return s;
+}
+
+/* the GBA's screen: dark (gamma 4 against the usual 2.2), colours mixed */
+static uint32_t gba_rgb(uint32_t r, uint32_t g, uint32_t b) {
+    double lr = r / 31.0, lg = g / 31.0, lb = b / 31.0, out[3];
+    lr *= lr; lr *= lr; lg *= lg; lg *= lg; lb *= lb; lb *= lb;
+    double mix[3] = { (255 * lr + 50 * lg) / 255, (10 * lr + 230 * lg + 30 * lb) / 255, (50 * lr + 10 * lg + 220 * lb) / 255 };
+    for (int i = 0; i < 3; i++) {
+        out[i] = power(mix[i], 1 / 2.2) * 255 * 255 / 280 + 0.5;
+        if (out[i] > 255) out[i] = 255;
+    }
+    return (uint32_t)out[0] << 16 | (uint32_t)out[1] << 8 | (uint32_t)out[2];
+}
+
 uint32_t gb_sys_rgb(uint16_t color, int lcd) {
     uint32_t r = color & 31, g = color >> 5 & 31, b = color >> 10 & 31;
+    if (lcd == 2) return gba_rgb(r, g, b);
     if (!lcd) return (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
     uint32_t R = r * 26 + g * 4 + b * 2, G = g * 24 + b * 8, B = r * 6 + g * 4 + b * 22;
     if (R > 960) R = 960;

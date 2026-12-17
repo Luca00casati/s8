@@ -63,6 +63,7 @@ struct GbSys {
     /* Game Boy Color: KEY1 speed switching; double speed makes the CPU,
        timer and DIV twice as fast, while sound and video keep real time */
     int cgb_pref, cgb, double_speed, key1_armed;
+    int gba;                          /* ...in a Game Boy Advance (gb_sys_set_cgb 2) */
     int color;                        /* ...and the game uses the colour hardware */
     uint8_t bg_pal[64], obj_pal[64];
     uint16_t hdma_from, hdma_to;
@@ -114,7 +115,9 @@ void gb_sys_start_track(GbSys *s, int track);
  * least 10 seconds: about twice through the music. */
 int  gb_sys_looped(const GbSys *s);
 /* Which machine: 1 Game Boy Color, -1 original Game Boy, 0 (the default) what
- * the game asks for. Kept across resets and track changes. Call it before
+ * the game asks for, 2 a Game Boy Advance: a Game Boy Color that games can
+ * tell is in a GBA (register B is 1 at the start), some of which then use
+ * brighter colours for its darker screen (gb_sys_rgb with lcd 2). Kept across resets and track changes. Call it before
  * loading a ROM or right after: a game looks at its machine when it starts.
  * .gbs files that ask for double speed (TAC bit 7) always run as a CGB. */
 void gb_sys_set_cgb(GbSys *s, int on);
@@ -123,8 +126,9 @@ void gb_sys_run(GbSys *s, int16_t *out, int frames);
 /* Run one video frame, to the end of the picture (or as long, if the LCD is
  * off). Returns the stereo frames of sound it made; at most max are copied. */
 int  gb_sys_run_frame(GbSys *s, int16_t *out, int max);
-/* A pixel of GbSys.screen as 0xRRGGBB: plain, or (lcd) as the Game Boy
- * Color's screen shows it, less bright and with its colours mixed. */
+/* A pixel of GbSys.screen as 0xRRGGBB: plain (lcd 0), or as a screen shows
+ * it: the Game Boy Color's (1), less bright and with its colours mixed, or
+ * the Game Boy Advance's (2), darker still. */
 uint32_t gb_sys_rgb(uint16_t color, int lcd);
 /* Press and release buttons: the set of GB_KEY_* held from now on. */
 void gb_sys_set_keys(GbSys *s, int keys);

@@ -394,6 +394,7 @@ static void choose_machine(GbSys *s) {
     int flag = !s->is_gbs && s->rom_size > 0x143 ? s->rom[0x143] & 0x80 : 0;
     s->cgb = s->is_gbs ? s->cgb_pref > 0 || (s->gbs.tac & 0x80) : s->cgb_pref ? s->cgb_pref > 0 : flag != 0;
     s->color = s->cgb && (s->is_gbs || flag);
+    s->gba = s->cgb && !s->is_gbs && s->cgb_pref == 2;
     gb_apu_set_model(&s->apu, s->cgb ? GB_MODEL_CGB : GB_MODEL_DMG);
 }
 
@@ -404,6 +405,7 @@ static void boot_state(GbSys *s) {
     const uint8_t *r = s->cgb && !s->is_gbs ? CGB : DMG;
     GbCpu *c = &s->cpu;
     c->a = r[0]; c->f = r[1]; c->b = r[2]; c->c = r[3]; c->d = r[4]; c->e = r[5]; c->h = r[6]; c->l = r[7];
+    if (s->gba) { c->b = 0x01; c->f = 0x00; }                 /* the GBA's boot ROM ends with INC B */
 }
 
 static void reset(GbSys *s, int sample_rate) {
@@ -531,7 +533,7 @@ void gb_sys_start_track(GbSys *s, int track) {
 }
 
 void gb_sys_set_cgb(GbSys *s, int on) {
-    s->cgb_pref = on > 0 ? 1 : on < 0 ? -1 : 0;
+    s->cgb_pref = on > 1 ? 2 : on > 0 ? 1 : on < 0 ? -1 : 0;
     if (s->ripped) {                                           /* the sound only: the music comes from a running game */
         s->cgb = s->color || on > 0;
         gb_apu_set_model(&s->apu, s->cgb ? GB_MODEL_CGB : GB_MODEL_DMG);

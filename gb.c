@@ -28,7 +28,7 @@
 static GbSys sys;
 static uint16_t screen[GB_SCREEN_W * GB_SCREEN_H];
 static uint32_t pixels[GB_SCREEN_W * GB_SCREEN_H];
-static uint32_t rgb[2][32768];         /* 15-bit colour to the display's: plain, like the real LCD */
+static uint32_t rgb[3][32768];         /* 15-bit colour to the display's: plain, the GBC's screen, the GBA's */
 static char rom_path[4096];
 static int loaded, machine, palette, lcd_colors = 1, paused, muted, fast, quit;
 static int tapped;                     /* pressed since the last frame: not lost, however short */
@@ -52,6 +52,7 @@ static void make_colors(void) {
     for (int i = 0; i < 32768; i++) {
         rgb[0][i] = 0xFF000000u | gb_sys_rgb((uint16_t)i, 0);
         rgb[1][i] = 0xFF000000u | gb_sys_rgb((uint16_t)i, 1);
+        rgb[2][i] = 0xFF000000u | gb_sys_rgb((uint16_t)i, 2);
     }
 }
 
@@ -65,7 +66,7 @@ static void set_title(void);
 static void tell(const char *text) { notice = text; notice_at = SDL_GetTicks(); set_title(); }
 static void show(void) {
     if (notice && SDL_GetTicks() - notice_at > 2000) { notice = NULL; set_title(); }
-    const uint32_t *map = rgb[sys.color && lcd_colors];
+    const uint32_t *map = rgb[sys.color && lcd_colors ? (sys.gba ? 2 : 1) : 0];
     for (int i = 0; i < GB_SCREEN_W * GB_SCREEN_H; i++) pixels[i] = map[screen[i] & 0x7FFF];
     if (setup.step >= 0) draw_setup();
     SDL_UpdateTexture(texture, NULL, pixels, GB_SCREEN_W * 4);
@@ -472,6 +473,8 @@ static int usage(void) {
     static const char text[] =
         "usage: gb [options] [GAME.gb | GAME.gbc]\n"
         "  --dmg, --cgb      run as a Game Boy, or as a Game Boy Color\n"
+        "  --gba             run as a Game Boy Advance plays Game Boy games: some\n"
+        "                    Color games then add extras and brighten their colours\n"
         "  --scale N         window size, 1-10 (default 4)\n"
         "  --fullscreen\n"
         "  --palette NAME    colours of black and white games: gray, green, color\n"
@@ -496,6 +499,7 @@ int main(int argc, char **argv) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--dmg")) machine = -1;
         else if (!strcmp(a, "--cgb")) machine = 1;
+        else if (!strcmp(a, "--gba")) machine = 2;
         else if (!strcmp(a, "--fullscreen")) full = 1;
         else if (!strcmp(a, "--scale") && v) { scale = atoi(v); i++; if (scale < 1 || scale > 10) return usage(); }
         else if (!strcmp(a, "--frames") && v) { frames = atoi(v); i++; }      /* for tests: stop after so many */

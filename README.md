@@ -372,6 +372,7 @@ searched too, but that hasn't found music yet (tried on one homebrew game). No R
 ./gb game.gb            # or game.gbc; or start ./gb and drop a ROM on the window
 ./gb --scale 6 game.gb  # bigger; --fullscreen
 ./gb --dmg game.gbc     # on an original Game Boy (--cgb: on a Color)
+./gb --gba game.gbc     # as a Game Boy Advance plays it
 ```
 
 | | Keyboard | Controller |
@@ -401,6 +402,10 @@ writes and on exit, in the layout that other emulators use, including the
 clock of games like Pokemon Gold. Black and white games have three palettes
 (`--palette gray`, `green` or `color`); for colour games, C switches between
 colours like the real LCD's and plain ones.
+
+`--gba` runs a game the way a Game Boy Advance does: as a Game Boy Color that
+the game can tell is inside a GBA. Some colour games then add extras and use
+brighter colours, made for the GBA's darker screen, which C shows or not.
 
 A save state (`game.state`, one for each game) is the whole machine at one
 moment, so you can go on from anywhere. Rewinding goes back through about the

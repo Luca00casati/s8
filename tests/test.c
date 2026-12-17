@@ -1181,7 +1181,19 @@ static void test_color(void) {
     gb_sys_set_cgb(&vsys, -1);
     gb_sys_restart(&vsys);
     CHECK(!vsys.cgb && vsys.cpu.a == 1 && peek(0xFF70) == 0xFF, "the same game on a DMG");
+    CHECK(vsys.cpu.b == 0 && !vsys.gba, "not in a GBA");
+    gb_sys_set_cgb(&vsys, 2);
+    gb_sys_restart(&vsys);
+    CHECK(vsys.cgb && vsys.color && vsys.gba && vsys.cpu.a == 0x11 && vsys.cpu.b == 1 && vsys.cpu.f == 0,
+          "in a GBA: B = 1 (a=%02X b=%02X f=%02X)", vsys.cpu.a, vsys.cpu.b, vsys.cpu.f);
+    gb_sys_set_cgb(&vsys, 1);
+    gb_sys_restart(&vsys);
+    CHECK(vsys.cpu.b == 0 && vsys.cpu.f == 0x80 && !vsys.gba, "a GBC again");
     gb_sys_set_cgb(&vsys, 0);
+    /* the GBA's screen: black stays black, white is a little dim, the rest darker than on a GBC */
+    uint32_t w = gb_sys_rgb(0x7FFF, 2), m = gb_sys_rgb(0x3DEF, 2), c = gb_sys_rgb(0x3DEF, 1);
+    CHECK(gb_sys_rgb(0, 2) == 0 && (w >> 8 & 255) > 200 && (w >> 8 & 255) < 255, "GBA screen: black, white %06X", (unsigned)w);
+    CHECK((m >> 8 & 255) < (c >> 8 & 255), "GBA screen darker: %06X against %06X", (unsigned)m, (unsigned)c);
 }
 
 static void test_saves(void) {
