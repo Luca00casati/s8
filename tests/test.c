@@ -1055,6 +1055,36 @@ static void test_rip(void) {
     free(gbs);
     gb_sys_free(&h);
     gb_sys_free(&g);
+
+    /* the same game, but songs are started with the number in E (A is noise), like Pokemon Gold's */
+    static const uint8_t entry_e[] = {
+        0x31, 0xFE, 0xDF, 0x3E, 0x80, 0xE0, 0x26, 0x3E, 0xFF, 0xE0, 0x25, 0x3E, 0x77, 0xE0, 0x24,
+        0x3E, 0x01, 0xE0, 0xFF, 0x1E, 0x01, 0xF0, 0x04, 0xCD, 0xE0, 0x01, 0xFB,
+        0x76, 0x21, 0x10, 0xC0, 0x34, 0x20, 0xF9,           /* loop: HALT; every 256 frames: */
+        0xFA, 0x11, 0xC0, 0x3C, 0xE6, 0x03, 0xEA, 0x11, 0xC0,
+        0x5F, 0xF0, 0x04, 0xCD, 0xE0, 0x01, 0x18, 0xE8 };   /* LD E,A; LDH A,(DIV); CALL; JR loop */
+    make_rip_rom(rom);
+    memcpy(rom + 0x150, entry_e, sizeof entry_e);
+    memcpy(rom + 0x1E0, (const uint8_t[]){ 0x7B, 0xC3, 0x00, 0x02 }, 4);      /* LD A,E; JP start */
+    n = gb_rip(&g, rom, sizeof rip_rom, RATE, NULL, NULL);
+    ids = 1;
+    for (int i = 0; i < n; i++) ids &= gb_rip_id(&g, i, &bank) == i + 1;
+    CHECK(n == 4 && ids, "rip: the number in E: 4 songs (%d)", n);
+    char *etext = n == 4 ? gb_rip_to_text(&g) : NULL;
+    CHECK(etext && strstr(etext, "\ncall 1E0 ") && strstr(etext, " e\n"), "rip: the register is in the text");
+    if (etext) {
+        CHECK(gb_rip_from_text(&h, rom, sizeof rip_rom, RATE, etext) == 4, "rip: and is read back");
+        gb_sys_start_track(&h, 3);
+        gb_sys_run(&h, other, RATE / 20);
+        CHECK(h.wram[0] == 0xC1 && h.wram[1] == 0x05, "rip: so track 4 plays song 4 (%02X%02X)", h.wram[1], h.wram[0]);
+        gb_sys_free(&h);
+        gbs = gb_rip_gbs(&g, 4, &size, &kept, list, NULL, NULL);
+        CHECK(gbs && kept == 4, "rip: the number in E in a .gbs too (%d)", kept);
+        free(gbs);
+    }
+    free(etext);
+    gb_sys_free(&g);
+
     for (size_t i = 0x150; i < sizeof rip_rom; i++) rom[i] = 0xC9;
     CHECK(gb_rip(&g, rom, sizeof rip_rom, RATE, NULL, NULL) == 0, "rip: a ROM without music has none");
     CHECK(gb_rip(&g, rom, 100, RATE, NULL, NULL) == -1, "rip: too short to be a ROM");

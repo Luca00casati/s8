@@ -22,7 +22,7 @@ typedef struct {
     int used, key, calls, depth;      /* depth: of its first call */
     long sound, vars;                 /* sound writes inside it; player variables set inside it */
     unsigned sound_mark, var_mark;
-    uint8_t a_seen[32];               /* values of A it was called with */
+    uint8_t seen[8][32];              /* values each register (a f b c d e h l) was called with */
     uint8_t r[8];                     /* registers (a f b c d e h l) and bank of the last call */
     int bank;
 } Fn;
@@ -64,7 +64,8 @@ typedef struct {
     int lax;                          /* the player itself reads odd places */
 } Rip;
 
-typedef struct { int call, at, bank; uint8_t r[8]; int score; } Trigger;     /* call a function, or set a variable */
+/* call a function, with the song's number in register reg (0 a, 2 b ... 7 l), or set a variable */
+typedef struct { int call, at, bank; uint8_t r[8]; int score, reg; } Trigger;
 typedef struct { uint8_t id, trig; int bank, music, notes, frames, drop; Reads reads; } Found;
 
 /* what a GbSys needs to play the result */
@@ -185,8 +186,8 @@ static void trace_step(Rip *x) {
     Fn *f = fn_get(x, bank_of(g, c->pc) << 16 | c->pc);
     if (f) {
         if (!f->calls++) f->depth = x->depth;
-        f->a_seen[c->a >> 3] |= (uint8_t)(1 << (c->a & 7));
         get_regs(c, f->r);
+        for (int k = 0; k < 8; k++) f->seen[k][f->r[k] >> 3] |= (uint8_t)(1 << (f->r[k] & 7));
         f->bank = g->rom_bank;
         if (f->key == x->player && x->inside < 0) {
             x->inside = x->depth;
@@ -289,8 +290,10 @@ static int play_frames(Rip *x, int n) {
 static int start_song(Rip *x, const Trigger *t, int id, int bank) {
     if (bank >= 0) x->bus_write(&x->g, (uint16_t)x->bank_var, (uint8_t)bank);
     if (!t->call) { x->bus_write(&x->g, (uint16_t)t->at, (uint8_t)id); return 0; }
-    set_regs(&x->g.cpu, t->r);
-    x->g.cpu.a = (uint8_t)id;
+    uint8_t r[8];
+    memcpy(r, t->r, 8);
+    r[t->reg] = (uint8_t)id;
+    set_regs(&x->g.cpu, r);
     x->g.rom_bank = t->bank;
     return call(x, t->at, 400000);
 }
@@ -337,7 +340,7 @@ static int by_score(const void *a, const void *b) {
 
 /* do two functions start the same things? (judged by the numbers b was called with) */
 static int same_songs(Rip *x, const Trigger *a, const Trigger *b) {
-    const uint8_t *m = fn_get(x, b->at)->a_seen;
+    const uint8_t *m = fn_get(x, b->at)->seen[b->reg];
     int same = 0, n = 0;
     for (int id = 0; id < 256; id++) {
         if (!(m[id >> 3] >> (id & 7) & 1) || !try_id(x, &x->snap, b, id, -1, TRY_FRAMES)) continue;
@@ -350,14 +353,15 @@ static int same_songs(Rip *x, const Trigger *a, const Trigger *b) {
 
 /* the ways the game may start songs, best first */
 static int find_triggers(Rip *x, Trigger *t) {
+    static const int REGS[7] = { 0, 5, 3, 7, 2, 4, 6 };       /* A, then E, C, L (DE, BC, HL), B, D, H */
     int n = 0, shared = 0;
-    for (int i = 0; i < MAX_FN; i++) {
-        const Fn *f = &x->fn[i];
-        int seen = bits(f->a_seen);
+    for (int i = 0; i < MAX_FN * 7; i++) {
+        const Fn *f = &x->fn[i / 7];
+        int reg = REGS[i % 7], seen = bits(f->seen[reg]);
         if (!f->used || !f->vars || f->calls > 600 || seen < 2 || f->vars / f->calls > 600 || f->key == x->player) continue;
-        Trigger c = { 1, f->key, f->bank, {0}, 0 };
+        Trigger c = { 1, f->key, f->bank, {0}, 0, reg };
         memcpy(c.r, f->r, 8);
-        int works = count_songs(x, &c, -1, f->a_seen, 1);
+        int works = count_songs(x, &c, -1, f->seen[reg], 1);
         if (!works) continue;
         if (works < 3) {                                       /* hardly used yet: what would other numbers do? */
             int rich = x->rich;
@@ -366,7 +370,8 @@ static int find_triggers(Rip *x, Trigger *t) {
             x->rich = rich;
         }
         c.score = (works + 2 * x->rich) * (f->key >> 16 ? 1 : 2);   /* a fixed-bank one reaches every bank's songs */
-        say(x, "  call %02X:%04X: %d of %d numbers play, %d rich, %d calls", f->key >> 16, f->key & 0xFFFF, works, seen, x->rich, f->calls);
+        say(x, "  call %02X:%04X, number in %c: %d of %d numbers play, %d rich, %d calls",
+            f->key >> 16, f->key & 0xFFFF, "afbcdehl"[reg], works, seen, x->rich, f->calls);
         if (n < MAX_CAND) t[n++] = c;
     }
     qsort(t, (size_t)n, sizeof *t, by_score);
@@ -375,7 +380,7 @@ static int find_triggers(Rip *x, Trigger *t) {
     if (shared > 40) return 0;
     for (int a = 0; a < 65536; a++) {
         if (x->var[a] != 3 || x->value_seen[a] < 2) continue;
-        Trigger c = { 0, a, 0, {0}, 0 };
+        Trigger c = { 0, a, 0, {0}, 0, 0 };
         if (count_songs(x, &c, -1, NULL, 5) < 2) continue;
         int works = count_songs(x, &c, -1, NULL, 1);
         c.score = works + 4 * x->rich;
@@ -496,7 +501,7 @@ static int silence(Rip *x, const Trigger *t) {
     int lax = x->lax;
     for (int pass = 0; pass < 3; pass++)
         for (int id = 0; id < 256; id++) {
-            int seen = t->call && fn_get(x, t->at)->a_seen[id >> 3] >> (id & 7) & 1;
+            int seen = t->call && fn_get(x, t->at)->seen[t->reg][id >> 3] >> (id & 7) & 1;
             /* the usual numbers for it first, then those the game used */
             if (pass != (id == 0 || id == 255 ? 0 : seen ? 1 : 2)) continue;
             fresh(x, &x->snap);
@@ -586,8 +591,10 @@ static void rip_start(GbSys *s, int track) {
     p->next = 0;
     if (p->track[track].bank >= 0) c->write(s, (uint16_t)p->bank_var, (uint8_t)p->track[track].bank);
     if (!t->call) { c->write(s, (uint16_t)t->at, p->track[track].id); return; }
-    set_regs(c, t->r);
-    c->a = p->track[track].id;
+    uint8_t r[8];
+    memcpy(r, t->r, 8);
+    r[t->reg] = p->track[track].id;
+    set_regs(c, r);
     s->rom_bank = t->bank;
     if ((t->at & 0xFFFF) >= 0x4000 && (t->at & 0xFFFF) < 0x8000) s->rom_bank = t->at >> 16;
     c->write(s, --c->sp, RETURN_TO >> 8);                      /* runs before the player's first call */
@@ -704,6 +711,15 @@ static int rip(Rip *x, GbSys *s, int sample_rate) {
         qsort(x->gap, (size_t)x->n_gap, sizeof *x->gap, by_value);
         p->period = x->n_gap ? x->gap[x->n_gap / 2] : FRAME;
         if (p->period > FRAME - FRAME / 50 && p->period < FRAME + FRAME / 50) p->period = FRAME;
+        /* when one way of starting sounds mostly plays music, another that mostly
+           plays effects (the game's routine for them) plays only effects: its
+           long ones with several channels are jingles */
+        int songs[4] = { 0 }, all[4] = { 0 }, has_music = 0;
+        for (int i = 0; i < n; i++) { all[found[i].trig]++; songs[found[i].trig] += found[i].music; }
+        for (int k = 0; k < nt; k++) has_music |= songs[k] * 2 > all[k];
+        for (int k = 0; k < nt && has_music; k++)
+            if (songs[k] * 2 < all[k])
+                for (int i = 0; i < n; i++) if (found[i].trig == k) found[i].music = 0;
         for (int music = 1; music >= 0; music--)
             for (int i = 0; i < n; i++) {
                 if (found[i].music != music) continue;
@@ -798,6 +814,7 @@ char *gb_rip_to_text(const GbSys *s) {
     for (int i = 0; i < ways; i++) {
         add(&t, "%s %X %X ", p->trig[i].call ? "call" : "set", (unsigned)p->trig[i].at, (unsigned)p->trig[i].bank);
         add_bytes(&t, p->trig[i].r, 8);
+        if (p->trig[i].call && p->trig[i].reg) add(&t, " %c", "afbcdehl"[p->trig[i].reg]);   /* the number's register; a if none */
         add(&t, "\n");
     }
     add(&t, "state %X %X %X %X %X %X %X %X %X %X %X\n", g->cpu.sp, (unsigned)g->rom_bank, (unsigned)g->bank_lo,
@@ -886,6 +903,13 @@ static int read_line(struct GbRipped *p, Line *l, int *ways, int *seen) {
         t->at = (int)number(l, t->call ? key : 0xFFFE);
         t->bank = (int)number(l, banks - 1);
         bytes(l, t->r, 8);
+        blanks(l);
+        t->reg = 0;
+        for (int k = 2; k < 8 && t->call; k++) {
+            char name[2];
+            name[0] = "afbcdehl"[k]; name[1] = 0;
+            if (word(l, name)) t->reg = k;
+        }
         if (!t->call && !is_ram((uint16_t)t->at)) return -1;
     } else if (word(l, "state")) {
         g->cpu.sp = (uint16_t)number(l, 0xFFFF);
@@ -966,7 +990,7 @@ int gb_rip_take_names(GbSys *s, const char *text, int *total) {
         for (int k = 0; same_rom && k < now->n; k++) {
             const Trigger *a = &old->trig[old->track[i].trig], *b = &now->trig[now->track[k].trig];
             if (old->track[i].id != now->track[k].id || old->track[i].bank != now->track[k].bank ||
-                old->track[i].trig >= ways || a->call != b->call || a->at != b->at) continue;
+                old->track[i].trig >= ways || a->call != b->call || a->at != b->at || a->reg != b->reg) continue;
             memcpy(now->track[k].name, old->track[i].name, sizeof now->track[k].name);
             taken++;
             break;
@@ -1045,12 +1069,15 @@ typedef struct { uint8_t *p; int n; } Code;
 static void put(Code *c, int v) { c->p[c->n++] = (uint8_t)v; }
 static void put16(Code *c, int op, int v) { put(c, op); put(c, v & 0xFF); put(c, v >> 8 & 0xFF); }
 static void put_bank(Code *c, int bank) { if (bank) { put(c, 0x3E); put(c, bank); put16(c, 0xEA, 0x2000); } }
-static void put_regs(Code *c, const uint8_t *r, int id) {      /* id: A is in B already */
+/* id: the number is in B already, and goes into register `reg` (0 a, 2 b ... 7 l) */
+static void put_regs(Code *c, const uint8_t *r, int id, int reg) {
+    static const uint8_t LD_FROM_A[8] = { 0, 0, 0x47, 0x4F, 0x57, 0x5F, 0x67, 0x6F };
     if (id) put(c, 0x0E), put(c, r[1]);                        /* LD C,flags */
     else put16(c, 0x01, r[0] << 8 | r[1]);
     put(c, 0xC5); put(c, 0xF1);                                /* PUSH BC; POP AF: the flags; */
     put(c, 0x78);                                              /* LD A,B: libgme loses A there */
     put16(c, 0x01, r[2] << 8 | r[3]); put16(c, 0x11, r[4] << 8 | r[5]); put16(c, 0x21, r[6] << 8 | r[7]);
+    if (id && reg) { put(c, LD_FROM_A[reg]); put(c, 0x3E); put(c, r[0]); }    /* LD reg,A; LD A,a: no flags change */
 }
 
 /* a piece of memory for the driver to restore: address, length, bytes */
@@ -1177,7 +1204,7 @@ static uint8_t *build_gbs(GbSys *s, const Watch *w, const int *list, int n, size
         put(&c, 0);
         if (t->call) {
             put_bank(&c, own_bank(t->at, t->bank));
-            put_regs(&c, t->r, 1);
+            put_regs(&c, t->r, 1, t->reg);
             put16(&c, 0xC3, target(t->at, moved));
         } else { put(&c, 0x78); put16(&c, 0xEA, t->at); put(&c, 0xC9); }
         c.p[jr] = (uint8_t)(c.n - jr - 1);
@@ -1185,7 +1212,7 @@ static uint8_t *build_gbs(GbSys *s, const Watch *w, const int *list, int n, size
     put(&c, 0xC9);
     play = hole + c.n;
     put_bank(&c, own_bank(p->player, p->rbank));
-    put_regs(&c, p->r, 0);
+    put_regs(&c, p->r, 0, 0);
     put16(&c, 0xC3, target(p->player, moved));
 
     memcpy(out, "GBS\x01", 4);
