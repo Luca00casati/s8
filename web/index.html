@@ -27,8 +27,16 @@
   select { font: inherit; padding: 6px; background: var(--bg); color: var(--ink); border: 2px solid var(--ink); border-radius: 6px; }
   #time { margin-left: auto; font-variant-numeric: tabular-nums; }
   #game { margin-top: 24px; }
-  #game:fullscreen { background: #000; color: #e0f8d0; overflow: auto; padding: 12px; }
-  #game:fullscreen #lcd { width: min(100%, calc((100vh - 24px) * 10 / 9)); margin: 0 auto; }
+  /* full screen: only the game's screen, as big as fits (and the touch buttons below it) */
+  #game:fullscreen { --ink: #e0f8d0; --bg: #000; --soft: #345; background: #000; margin: 0;
+                     display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #game:fullscreen > :not(#lcd, #touch, .row), #game:fullscreen .row > :not(#full) { display: none; }
+  #game:fullscreen .row { display: contents; }
+  #game:fullscreen #full { position: fixed; top: 8px; right: 8px; opacity: 0.4; }
+  #game:fullscreen #full:hover, #game:fullscreen #full:focus-visible { opacity: 1; }
+  #game:fullscreen #lcd { width: min(100vw, 100dvh * 10 / 9); border-radius: 0; }
+  #game:fullscreen #touch { width: min(100vw, 480px); padding: 0 12px; box-sizing: border-box; }
+  @media (pointer: coarse) { #game:fullscreen #lcd { width: min(100vw, (100dvh - 170px) * 10 / 9); } }
   #lcd { width: 100%; aspect-ratio: 10 / 9; image-rendering: pixelated; display: block; background: #fff; border-radius: 4px; }
   #lcd:focus-visible { outline: 3px solid var(--soft); }
   #gametitle { font-size: 20px; font-weight: bold; margin-bottom: 8px; overflow-wrap: anywhere; }
@@ -102,6 +110,7 @@
         <tr><td>Fast (hold)</td><td>F</td><td>right shoulder</td></tr>
         <tr><td>Pause</td><td>P</td><td>left shoulder</td></tr>
         <tr><td>Save, load state</td><td>S, L</td><td>press left, right stick</td></tr>
+        <tr><td>Full screen</td><td>double-click the screen, Esc leaves</td><td></td></tr>
       </table>
       <p>What the game saves stays in this browser. "Download save" gives a .sav file for other emulators; open one while the game runs to use it.</p>
     </details>
@@ -483,11 +492,19 @@ window.addEventListener("pointerup", e => { touches.delete(e.pointerId); });
 window.addEventListener("pointercancel", e => { touches.delete(e.pointerId); });
 $("touch").oncontextmenu = e => e.preventDefault();
 
+/* full screen: the button, or a double click on the game's screen; Esc leaves it */
+function fullScreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else $("game").requestFullscreen({ navigationUI: "hide" }).catch(() => note("No full screen here."));
+}
+$("lcd").ondblclick = fullScreen;
+document.addEventListener("fullscreenchange", () => { $("full").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen"; });
+
 /* after a click the keys go to the game again */
 for (const [id, run] of Object.entries({
   gplay: pause, savestate: () => tell({ saveState: true }), loadstate: loadState,
   colors: () => tell({ colors: true }), restart: () => tell({ restart: true }),
-  full: () => document.fullscreenElement ? document.exitFullscreen() : $("game").requestFullscreen().catch(() => note("No full screen here.")),
+  full: fullScreen,
   getsav: async () => {
     const s = source;
     await flush();
