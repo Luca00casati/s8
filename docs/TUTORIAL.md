@@ -130,7 +130,10 @@ channel: C-3 plays slot 0, C#3 slot 1, and so on.
 
 ## 10. Save and share
 
-- `Ctrl-S` saves the `.s8` file. It is plain text: you can read it and diff it.
+- `Ctrl-S` saves the `.s8` file. It is plain text: you can read it, diff it
+  and write it by hand. [`FORMAT.md`](FORMAT.md) explains it, and
+  `./song --convert old.s8 new.s8` brings a song of the first version to
+  the current one.
 - `Ctrl-E` exports. The name you type picks the format:
   - `song.wav`: audio;
   - `song.vgm`: a chip register log;

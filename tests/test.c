@@ -170,6 +170,20 @@ static void test_kits(void) {
     CHECK(kit_plays_and_stops(0, 1), "layered kit hit plays and stops");
 }
 
+/* a step with only a (kit-less) instrument, while a drum sample plays */
+static void test_kit_switch(void) {
+    gbt_song_init(&song);
+    gbt_kit_builtin(&song, 0);
+    song.instr[0].kit = 0;
+    CHECK(!gbt_phrase(&song, 0, "C-3 00 ---  --- 01 ---  D-4 01 ---"), "phrase");
+    CHECK(!gbt_chain(&song, 0, "00 00"), "chain");
+    song.song[0][GBT_WAV] = 0;
+    gbt_init(&player, &song, RATE);
+    gbt_play(&player, 0);
+    gbt_render(&player, buf, RATE / 2);
+    CHECK(!player.v[GBT_WAV].kit_on && player.v[GBT_WAV].kit == GBT_NONE, "the sample stops when an instrument with no kit takes over");
+}
+
 static void test_wav_loader(void) {
     const char *path = "tests_tmp.wav";
     FILE *f = fopen(path, "wb");
@@ -868,7 +882,7 @@ static void test_song_format(void) {
         { "s8song 1\nphrase 00\n  C-4 00 ---\n  X-4 00 ---\n", 4 },
         { "s8song 1\ninstr 00 envelope=ZZ\n", 2 },
         { "s8song 1\n\nsong\n  00 00 01 02 03 04\n", 4 },
-        { "s8song 2\n", 1 },
+        { "s8song 3\n", 1 },
     };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         r = gbt_song_parse(&song2, bad[i].src, err, sizeof err);
@@ -878,6 +892,179 @@ static void test_song_format(void) {
                                "phrase 00   # C#4 below is a note, not a comment\n  C#4 00 PFF\n", err, sizeof err);
     CHECK(r == 0 && song2.phrases[0].row[0].note == 61 && song2.phrases[0].row[0].param == 0xFF,
           "comments vs C#4 / FF params (%s)", err);
+}
+
+
+/* ---------------- song format 2 ---------------- */
+static char *song_text(const GbtSong *s) {        /* as gbt_song_write writes it */
+    FILE *f = tmpfile();
+    if (!f || gbt_song_write(s, f)) { if (f) fclose(f); return NULL; }
+    long n = ftell(f);
+    rewind(f);
+    char *t = malloc((size_t)n + 1);
+    if (t && fread(t, 1, (size_t)n, f) != (size_t)n) { free(t); t = NULL; }
+    if (t) t[n] = 0;
+    fclose(f);
+    return t;
+}
+
+static int sounds_same(const GbtSong *a, const GbtSong *b) {
+    int16_t *x = NULL, *y = NULL;
+    int nx = gbt_render_song(a, 22050, GB_MODEL_DMG, 1, 0xF, &x), ny = gbt_render_song(b, 22050, GB_MODEL_DMG, 1, 0xF, &y);
+    int same = nx > 0 && nx == ny && !memcmp(x, y, (size_t)nx * 4);
+    free(x);
+    free(y);
+    return same;
+}
+
+/* write in format 2 and read back: 1 if it plays the same, and the text
+   stays the same from the second time on (the first time, work the song
+   doesn't play is put after its end) */
+static int format2_trip(GbtSong *s, GbtSong *back, char *err, int errlen) {
+    static GbtSong again;
+    s->format = 2;
+    char *t = song_text(s), *t2 = NULL, *t3 = NULL;
+    err[0] = 0;
+    if (!t || strncmp(t, "s8song 2", 8)) { free(t); snprintf(err, (size_t)errlen, "not written as format 2"); return 0; }
+    int ok = gbt_song_parse(back, t, err, errlen) == 0 && back->format == 2;
+    if (ok && !sounds_same(s, back)) { ok = 0; snprintf(err, (size_t)errlen, "doesn't sound the same"); }
+    if (ok) {
+        t2 = song_text(back);
+        ok = t2 && !gbt_song_parse(&again, t2, err, errlen);
+        t3 = ok ? song_text(&again) : NULL;
+        if (ok && (!t3 || strcmp(t2, t3))) { ok = 0; snprintf(err, (size_t)errlen, "written differently each time"); }
+    }
+    free(t); free(t2); free(t3);
+    return ok;
+}
+
+/* songs no person would write: chains that transpose, notes without an
+   instrument, hops, sections a channel sits out, work the song doesn't play */
+static void random_song(GbtSong *s, uint32_t *seed) {
+    #define R(n) (int)((*seed = *seed * 1664525u + 1013904223u) >> 8) % (n)
+    gbt_song_init(s);
+    s->tempo = 100 + R(100);
+    for (int i = 0; i < 6; i++) {
+        GbtInstrument *in = &s->instr[i];
+        in->envelope = (uint8_t)(R(16) << 4 | R(8));
+        in->duty = (uint8_t)R(4); in->pan = (uint8_t)R(4); in->vib_shape = (uint8_t)R(4);
+        if (R(3) == 0) in->table = 0;
+        if (R(4) == 0) in->finetune = (int8_t)(R(64) - 32);
+    }
+    s->instr[5].kit = 0;
+    gbt_kit_builtin(s, 0);
+    gbt_table_row(s, 0, 0, 12, 12, 0, 0, 0, 0);
+    gbt_table_row(s, 0, 1, GBT_NONE, -5, 'H', 0, 0, 0);
+    static const char CMDS[] = "CVKPRLHEOA";
+    for (int p = 0; p < 24; p++)
+        for (int r = 0; r < GBT_ROWS; r++) {
+            GbtStep *st = &s->phrases[p].row[r];
+            int k = R(10);
+            if (k < 4) { st->note = (uint8_t)(36 + R(48)); st->instr = R(5) ? (uint8_t)R(5) : GBT_NONE; }
+            else if (k == 4) st->instr = (uint8_t)R(5);
+            if (R(8) == 0) { st->cmd = CMDS[R(10)]; st->param = (uint8_t)(st->cmd == 'H' ? R(16) : st->cmd == 'A' ? 0 : R(256)); }
+        }
+    for (int p = 24; p < 28; p++)                              /* the wave channel's drums */
+        for (int r = 0; r < GBT_ROWS; r += 1 + R(3)) { s->phrases[p].row[r].note = (uint8_t)GBT_KIT_NOTE(R(9)); s->phrases[p].row[r].instr = 5; }
+    for (int c = 0; c < 12; c++) {
+        int n = 1 + R(4), kit = c % 4 == 2 && R(2);
+        for (int r = 0; r < n; r++) {
+            s->chains[c].phrase[r] = (uint8_t)(kit ? 24 + R(4) : R(26));
+            s->chains[c].transpose[r] = (int8_t)(R(3) ? 0 : R(25) - 12);
+        }
+    }
+    int rows = 1 + R(6);
+    for (int r = 0; r < rows; r++)
+        for (int ch = 0; ch < GBT_CHANNELS; ch++)
+            s->song[r][ch] = R(6) ? (uint8_t)(ch == GBT_WAV && R(2) ? 2 + 4 * R(3) : R(12)) : GBT_NONE;
+    if (R(3) == 0) s->song[rows + 1][R(4)] = (uint8_t)R(12);   /* a block after an empty row */
+    #undef R
+}
+
+static void test_format2(void) {
+    static GbtSong a, b;
+    char err[160];
+    demo_song(&a);
+    a.chains[0].transpose[1] = -1;
+    a.instr[9].finetune = -128; a.instr[9].kit2 = 1; a.instr[9].kit_grit = 1;   /* settings with no words: raw */
+    a.instr[10].envelope = 0x08; a.instr[10].sweep = 0x15;
+    a.phrases[40].row[3].note = 60;                           /* in no chain */
+    snprintf(a.instr_name[2], GBT_NAME_LEN, "wobble");
+    CHECK(format2_trip(&a, &b, err, sizeof err), "the demo in format 2 plays the same (%s)", err);
+    int named = -1, raw = -1;                                 /* instruments are numbered anew, in order */
+    for (int i = 0; i < GBT_NUM_INSTR; i++) {
+        if (!strcmp(b.instr_name[i], "wobble")) named = i;
+        if (b.instr[i].finetune == -128 && b.instr[i].kit_grit == 1) raw = i;
+    }
+    CHECK(named == 2 && raw == 8 && b.instr[9].sweep == 0x15 && b.instr[9].envelope == 0x08, "names and raw settings come back");
+
+    uint32_t seed = 1;
+    int ok = 0, n = 300;
+    for (int i = 0; i < n; i++) {
+        random_song(&a, &seed);
+        if (format2_trip(&a, &b, err, sizeof err)) { ok++; continue; }
+        if (strcmp(err, "not written as format 2")) { CHECK(0, "random song %d: %s", i, err); break; }
+        char *t = song_text(&a);                              /* what format 2 can't hold is saved as format 1 */
+        int same = t && !strncmp(t, "s8song 1", 8) && !gbt_song_parse(&b, t, err, sizeof err) && sounds_same(&a, &b);
+        free(t);
+        if (!same) { CHECK(0, "random song %d isn't kept in format 1 either (%s)", i, err); break; }
+    }
+    CHECK(ok > n * 8 / 10, "random songs in format 2: %d of %d (the others are saved as format 1)", ok, n);
+
+    /* what people write */
+    static const char *const good =
+        "s8song 2\n"
+        "instrument lead pulse1 volume 11 fade 3 duty 50%   # a comment\n"
+        "instrument kick noise note C2\n"
+        "instrument hat noise volume 6 fade 1 metallic note C8\n"
+        "instrument drums wave kit 0\n"
+        "kit 0\n  C3 KIK builtin kick\n  D3 HAT builtin closed-hat\n"
+        "section verse\n"
+        "  lead  E5 . G5 . C6 . . B5 . . G5 . E5:V42 . . . | % \n"
+        "        | C4maj . . . . . . . . . . . . . . off\n"
+        "  kick  x... .... x.x. ....\n"
+        "  hat   ..x. ..x. .... ..x.\n"
+        "  lead@pulse2 A3min . . . . . . . . . . . . . . .\n"
+        "section drop bars 2\n"
+        "  drums.KIK x... x... x... x...\n"
+        "  drums.hat ..x...x...x...x.\n"
+        "  pulse1 restart\n"
+        "section idea\n  lead C5 . . . . . . . . . . . . . . .\n"
+        "song verse verse drop\n";
+    int r = gbt_song_parse(&b, good, err, sizeof err);
+    CHECK(r == 0, "a hand-written song loads (%s)", err);
+    if (!r) {
+        const GbtChain *lead = &b.chains[b.song[0][GBT_PU1]];
+        const GbtStep *bar2 = b.phrases[lead->phrase[2]].row;
+        CHECK(b.song[0][0] == b.song[1][0] && lead->phrase[1] == lead->phrase[0] && lead->phrase[3] == GBT_NONE, "%% repeats a bar; a section played twice is the same chain");
+        CHECK(bar2[0].note == 60 && bar2[0].cmd == 'C' && bar2[0].param == 0x47 && bar2[15].cmd == 'K', "C4maj is C47, off is K00");
+        const GbtChain *noise = &b.chains[b.song[0][GBT_NOI]];
+        CHECK(noise->phrase[2] != GBT_NONE && noise->phrase[3] == GBT_NONE && b.phrases[noise->phrase[0]].row[0].note == 36 && b.phrases[noise->phrase[0]].row[2].note == 108,
+              "kick and hat share the noise channel, repeated to fill the section");
+        CHECK(b.song[0][GBT_PU2] < GBT_NUM_CHAINS && b.phrases[b.chains[b.song[0][GBT_PU2]].phrase[0]].row[0].note == 57, "@pulse2 plays an instrument on another channel");
+        CHECK(b.song[2][GBT_PU1] == GBT_NONE && b.song[2][GBT_PU2] < GBT_NUM_CHAINS, "restart leaves a cell empty; a channel left out is silent");
+        CHECK(b.phrases[b.chains[b.song[2][GBT_WAV]].phrase[0]].row[2].note == GBT_KIT_NOTE(2), "drums.hat plays the sample named HAT");
+        CHECK(b.song[3][0] == GBT_NONE && !strcmp(b.row_name[4], "idea"), "a section the song doesn't list goes after it, past an empty row");
+    }
+
+    static const struct { const char *src; int line; } bad[] = {
+        { "s8song 2\ninstrument lead pulse3\n", 2 },
+        { "s8song 2\ninstrument lead pulse1 volume 16\n", 2 },
+        { "s8song 2\nsection a\n  lead C4\n", 3 },                                     /* no such instrument */
+        { "s8song 2\ninstrument lead pulse1\nsection a\n  lead C4 . .\n", 4 },        /* 3 steps */
+        { "s8song 2\ninstrument k noise\nsection a\n  k x...............\n", 4 },     /* x without a note */
+        { "s8song 2\ninstrument a noise note C2\ninstrument b noise note C3\nsection s\n  a x...............\n  b x...............\n", 6 },
+        { "s8song 2\ninstrument a pulse1\nsection s\n  a C4 . . . . . . . . . . . . . . . | C4 . . . . . . . . . . . . . . . | C4 . . . . . . . . . . . . . . .\n"
+          "  pulse1@x C4\n", 5 },
+        { "s8song 2\ninstrument a pulse1\nsection s\n  a C4 . . . . . . . . . . . . . . . | %\n  pulse2 C4 . . . . . . . . . . . . . . . | % | %\n", 4 },
+        { "s8song 2\nsong nothere\n", 2 },
+        { "s8song 2\nkit 0\n  C3 X wav x.wav\n", 3 },                               /* no files when parsing text */
+        { "s8song 2\n  indented\n", 2 },
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = gbt_song_parse(&b, bad[i].src, err, sizeof err);
+        CHECK(r == bad[i].line, "bad format 2 input %zu: error at line %d, got %d (%s)", i, bad[i].line, r, err);
+    }
 }
 
 /* ---------------- golden render ---------------- */
@@ -1351,8 +1538,8 @@ int main(int argc, char **argv) {
     int write_golden = argc > 1 && !strcmp(argv[1], "--write-golden");
     if (!write_golden) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
-        test_pitch(); test_table_zombie_volume(); test_kits(); test_wav_loader();
-        test_random_z(); test_live(); test_song_format(); test_solo(); test_kit_edit(); test_stems();
+        test_pitch(); test_table_zombie_volume(); test_kits(); test_kit_switch(); test_wav_loader();
+        test_random_z(); test_live(); test_song_format(); test_format2(); test_solo(); test_kit_edit(); test_stems();
         test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example(); test_cartridges(); test_video(); test_color(); test_saves(); test_states(); test_rip();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();

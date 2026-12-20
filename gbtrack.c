@@ -79,6 +79,7 @@ void gbt_song_init(GbtSong *s) {
     for (int i = 0; i < GBT_NUM_WAVES; i++) gbt_wave_set(s, i, tri);
     for (int i = 0; i < GBT_NUM_SYNTHS; i++) gbt_synth_default(&s->synths[i]);
     s->tempo = 128;
+    s->format = 1;
 }
 
 /* --- tiny tokenizer --- */
@@ -267,6 +268,7 @@ void gbt_kit_remove(GbtSong *s, int kit, int slot) {
     s->kits[kit].start[slot] = 0;
     memset(s->kits[kit].name[slot], 0, 4);
     memset(s->kits[kit].say[slot], 0, GBT_SAY_LEN);
+    memset(s->kits[kit].link[slot], 0, GBT_LINK_LEN);
     gbt_kit_compact(s, kit);
 }
 
@@ -290,6 +292,7 @@ int gbt_kit_sample(GbtSong *s, int kit, int slot, const int16_t *pcm, int len, i
         gbt_kit_compact(s, kit);
     }
     memset(k->say[slot], 0, GBT_SAY_LEN);         /* new sample: no longer those words */
+    memset(k->link[slot], 0, GBT_LINK_LEN);
     double step = (double)rate / GBT_KIT_RATE;
     int n = (int)(len / step);
     if (n < 1) n = 1;
@@ -350,7 +353,7 @@ int gbt_read_wav(const char *path, int16_t **pcm, int *rate) {
     for (long pos = 12; pos + 8 <= size; ) {
         uint32_t csize = rd_le(buf + pos + 4, 4);
         const uint8_t *d = buf + pos + 8;
-        if (pos + 8 + (long)csize > size) csize = (uint32_t)(size - pos - 8);
+        if (csize > (uint32_t)(size - pos - 8)) csize = (uint32_t)(size - pos - 8);   /* long is 32 bits on Windows */
         if (!memcmp(buf + pos, "fmt ", 4) && csize >= 16) {
             fmt = (int)rd_le(d, 2); chans = (int)rd_le(d + 2, 2);
             srate = (int)rd_le(d + 4, 4); bits = (int)rd_le(d + 14, 2);
@@ -567,6 +570,8 @@ static void kit_stream(void *user, GbApu *apu) {
     GbtPlayer *p = user;
     GbtVoice *v = &p->v[GBT_WAV];
     if (!v->kit_on) return;
+    if (v->kit >= GBT_NUM_KITS) { v->kit_on = 0; return; }   /* an instrument with no kit took over mid-hit */
+    if (v->kit2 >= GBT_NUM_KITS) v->kit2_on = 0;
     v->kit_fills++;                              /* 1 = the start of a hit */
     const GbtKit *k1 = &p->song->kits[v->kit];
     const GbtKit *k2 = v->kit2_on ? &p->song->kits[v->kit2] : NULL;

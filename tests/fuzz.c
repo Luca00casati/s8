@@ -71,6 +71,24 @@ static void fuzz_s8(int iters) {
         b[m] = 0;
         gbt_song_parse(&song, (const char *)b, err, sizeof err);
     }
+    demo_song(&song);                                         /* format 2 */
+    song.format = 2;
+    f = tmpfile();
+    gbt_song_write(&song, f);
+    n = (size_t)ftell(f);
+    rewind(f);
+    if (n > sizeof a - 1) n = sizeof a - 1;
+    n = fread(a, 1, n, f);
+    fclose(f);
+    for (int i = 0; i < iters; i++) {
+        size_t m = mutate(a, n, b, sizeof b - 1);
+        b[m] = 0;
+        if (!gbt_song_parse(&song, (const char *)b, err, sizeof err) && i % 16 == 0) {   /* what loads, writes */
+            song.format = 2;
+            f = tmpfile();
+            if (f) { gbt_song_write(&song, f); fclose(f); }
+        }
+    }
 }
 
 static void fuzz_m3u(int iters) {

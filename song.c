@@ -7,6 +7,7 @@
  *   ./song my.s8 --vgm out.vgm      export a .vgm register log
  *   ./song my.s8 --gbs out.gbs      export a .gbs (plays in GBS players)
  *   ./song my.s8 --rom out.gb       export a Game Boy ROM (hardware, emulators)
+ *   ./song --convert old.s8 new.s8  rewrite a song in format 2 (docs/FORMAT.md)
  *   ./song --save-demo demo.s8      write the built-in demo as a .s8 file
  *   ./song --say "HH AH L OW" [-o out.wav] [--pitch 110]
  *                                   speak a word (ARPAbet) as the tracker plays it
@@ -26,6 +27,7 @@ static int usage(void) {
     fprintf(stderr, "usage: song [--cgb] [--loops N] [--stems] [-o out.wav] [song.s8 [out.wav]]\n"
                     "       song [song.s8] --vgm out.vgm | --gbs out.gbs | --rom out.gb\n"
                     "       song --say \"HH AH L OW\" [-o out.wav] [--pitch HZ]\n"
+                    "       song --convert old.s8 new.s8\n"
                     "       song --save-demo out.s8\n");
     return 2;
 }
@@ -41,6 +43,35 @@ static int render(const char *path, int model, int loops, unsigned mask) {
     return 0;
 }
 
+/* Rewrite a song in format 2, then load the result and check that it plays
+   the same, sample for sample. Never writes over a file. */
+static int convert(const char *in, const char *out) {
+    static GbtSong made;
+    char err[160];
+    if (gbt_song_load(&song, in, err, sizeof err)) { fprintf(stderr, "%s: %s\n", in, err); return 1; }
+    FILE *f = fopen(out, "rb");
+    if (f) { fclose(f); fprintf(stderr, "%s already exists: choose another name\n", out); return 1; }
+    song.format = 2;
+    if (gbt_song_save(&song, out)) { perror(out); return 1; }
+    if (gbt_song_load(&made, out, err, sizeof err) || made.format != 2) {
+        fprintf(stderr, "%s can't be written in format 2 (too many different bars, or notes below C0)\n", in);
+        remove(out);
+        return 1;
+    }
+    int16_t *a = NULL, *b = NULL;
+    int na = gbt_render_song(&song, RATE, GB_MODEL_DMG, 2, 0xF, &a), nb = gbt_render_song(&made, RATE, GB_MODEL_DMG, 2, 0xF, &b);
+    int same = na >= 0 && na == nb && !memcmp(a, b, (size_t)na * 4);
+    free(a);
+    free(b);
+    if (!same) {
+        fprintf(stderr, "%s doesn't sound the same in format 2, so %s was not made\n", in, out);
+        remove(out);
+        return 1;
+    }
+    printf("wrote %s: it plays exactly the same (%.1f s compared)\n", out, (double)na / RATE);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *in = NULL, *out = "song.wav", *vgm = NULL, *gbs = NULL, *rom = NULL, *say = NULL;
     int pitch = 110;
@@ -53,6 +84,7 @@ int main(int argc, char **argv) {
             printf("wrote %s\n", argv[i + 1]);
             return 0;
         }
+        else if (!strcmp(argv[i], "--convert")) return argc == 4 && i == 1 ? convert(argv[2], argv[3]) : usage();
         else if (!strcmp(argv[i], "--cgb")) cgb = 1;
         else if (!strcmp(argv[i], "--stems")) stems = 1;
         else if (!strcmp(argv[i], "--loops") && i + 1 < argc) loops = atoi(argv[++i]);

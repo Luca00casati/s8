@@ -75,6 +75,8 @@ enum { GBT_PU1, GBT_PU2, GBT_WAV, GBT_NOI, GBT_CHANNELS };
 #define GBT_KIT_RATE    11460   /* Hz: wave channel at frequency reg 1865  */
 #define GBT_KIT_NOTE(slot) (48 + (slot))   /* C-3 = slot 0                 */
 #define GBT_SAY_LEN     48      /* words kept with a spoken slot           */
+#define GBT_LINK_LEN    160     /* path of a slot's .wav file              */
+#define GBT_NAME_LEN    16      /* instrument and section names            */
 
 /* Notes are MIDI numbers (C-4 = 60); 0 = no note. */
 #define GBT_NOTE_NONE 0
@@ -117,6 +119,7 @@ typedef struct {
     uint16_t start[GBT_KIT_SLOTS], length[GBT_KIT_SLOTS];   /* in samples   */
     char     name[GBT_KIT_SLOTS][4];                      /* e.g. "KIK"   */
     char     say[GBT_KIT_SLOTS][GBT_SAY_LEN];             /* words, if spoken */
+    char     link[GBT_KIT_SLOTS][GBT_LINK_LEN];           /* .wav the song file links to */
     uint16_t used;                                        /* samples used */
     uint8_t  data[GBT_KIT_SAMPLES / 2];                   /* packed 4-bit */
 } GbtKit;
@@ -156,6 +159,12 @@ typedef struct {
     GbtSynth      synths[GBT_NUM_SYNTHS];     /* synth n renders waves n*16..n*16+15 */
     GbtKit        kits[GBT_NUM_KITS];
     int           tempo;                      /* BPM */
+    /* for song files only; playback ignores these. Empty or 0 = not set */
+    int           format;                     /* file format it was loaded from, and is saved in: 1 or 2 */
+    char          instr_name[GBT_NUM_INSTR][GBT_NAME_LEN];
+    uint8_t       instr_home[GBT_NUM_INSTR];  /* channel it is for, + 1 */
+    uint8_t       instr_note[GBT_NUM_INSTR];  /* the note an `x` plays */
+    char          row_name[GBT_SONG_ROWS][GBT_NAME_LEN];   /* section names */
 } GbtSong;
 
 /* ---------------- wave synth ---------------- */
@@ -209,7 +218,11 @@ void gbt_kit_compact(GbtSong *s, int kit);
 /* Fill slots 0-7 with synthesised drums (GBT_KIT_KICK ...). */
 void gbt_kit_builtin(GbtSong *s, int kit);
 
-/* ---------------- song files (.s8 text, see gbtsong.c) ---------------- */
+/* ---------------- song files (.s8 text) ----------------
+ * Format 1 (gbtsong.c) lists chains and phrases by number; format 2
+ * (gbtsong2.c, docs/FORMAT.md) has named instruments and sections. Both
+ * load; a song is saved in s->format. A song that format 2 can't hold (it
+ * runs out of phrases, say) is saved as format 1, so nothing is lost. */
 int  gbt_song_write(const GbtSong *s, FILE *f);           /* 0 or -1     */
 int  gbt_song_save(const GbtSong *s, const char *path);   /* 0 or -1     */
 /* Parse/load replace the whole song. Return 0, -1 if the file can't be

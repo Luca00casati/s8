@@ -1,4 +1,4 @@
-/* gbtsong.c - .s8 text song format: save / load.
+/* gbtsong.c - .s8 text song format 1: save / load (format 2: gbtsong2.c).
  *
  * Line based; '#' at line start or after a space starts a comment. A header line starts at column 0; the
  * lines under it that start with whitespace are its body. Numbers are hex
@@ -23,6 +23,7 @@
  * Anything not mentioned keeps its gbt_song_init() default.
  */
 #include "gbtrack.h"
+#include "gbtsong.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,7 +78,7 @@ static int phrase_empty(const GbtPhrase *p) {
     return 1;
 }
 
-int gbt_song_write(const GbtSong *s, FILE *f) {
+static int write1(const GbtSong *s, FILE *f) {
     GbtSong *d = malloc(sizeof *d);                  /* defaults to diff against */
     if (!d) return -1;
     gbt_song_init(d);
@@ -181,10 +182,29 @@ int gbt_song_write(const GbtSong *s, FILE *f) {
     return ferror(f) ? -1 : 0;
 }
 
+static int write_any(const GbtSong *s, FILE *f, const char *dir) {
+    char *text = s->format == 2 ? s8_song_text2(s, dir) : NULL;
+    if (!text) return write1(s, f);
+    int r = fputs(text, f) < 0 ? -1 : 0;
+    free(text);
+    return r || ferror(f) ? -1 : 0;
+}
+
+int gbt_song_write(const GbtSong *s, FILE *f) { return write_any(s, f, NULL); }
+
+/* the folder of a path, with its last separator ("" if it has none) */
+static void folder_of(const char *path, char *dir, size_t size) {
+    size_t n = strlen(path);
+    while (n && path[n - 1] != '/' && path[n - 1] != '\\') n--;
+    snprintf(dir, size, "%.*s", (int)n, path);
+}
+
 int gbt_song_save(const GbtSong *s, const char *path) {
+    char dir[512];
+    folder_of(path, dir, sizeof dir);
     FILE *f = fopen(path, "w");
     if (!f) return -1;
-    int r = gbt_song_write(s, f);
+    int r = write_any(s, f, dir);
     if (fclose(f)) r = -1;
     return r;
 }
@@ -276,50 +296,55 @@ static int parse_synth(Parser *ps, char **tok, int n) {
     return 0;
 }
 
+/* one field of an instrument as format 1 writes it: NULL, or what is wrong */
+const char *s8_instr_field(GbtInstrument *in, const char *k, const char *v) {
+    int x;
+    if (!strcmp(k, "pan")) {
+        if ((x = name_index(v, PAN_NAME, 4)) < 0) return "bad pan";
+        in->pan = (uint8_t)x; return NULL;
+    }
+    if (!strcmp(k, "vib")) {
+        if ((x = name_index(v, VIB_NAME, 4)) < 0) return "bad vib";
+        in->vib_shape = (uint8_t)x; return NULL;
+    }
+    if (!strcmp(k, "wave_loop")) {
+        if ((x = name_index(v, LOOP_NAME, 3)) < 0) return "bad wave_loop";
+        in->wave_loop = (uint8_t)x; return NULL;
+    }
+    x = hexnum(v);
+    if (x == HEX_EMPTY) x = GBT_NONE;
+    if (x < 0 || x > 0xFF) return "bad value";
+    uint8_t b = (uint8_t)x;
+    if      (!strcmp(k, "envelope"))    in->envelope = b;
+    else if (!strcmp(k, "volume"))      in->volume = b;
+    else if (!strcmp(k, "duty"))        in->duty = b;
+    else if (!strcmp(k, "length"))      in->length = b;
+    else if (!strcmp(k, "sweep"))       in->sweep = b;
+    else if (!strcmp(k, "finetune"))    in->finetune = (int8_t)b;
+    else if (!strcmp(k, "table"))       in->table = b;
+    else if (!strcmp(k, "table_step"))  in->table_step = b;
+    else if (!strcmp(k, "wave"))        in->wave = b;
+    else if (!strcmp(k, "wave_frames")) in->wave_frames = b;
+    else if (!strcmp(k, "wave_speed"))  in->wave_speed = b;
+    else if (!strcmp(k, "noise_7bit"))  in->noise_7bit = b;
+    else if (!strcmp(k, "kit"))         in->kit = b;
+    else if (!strcmp(k, "kit_loop"))    in->kit_loop = b;
+    else if (!strcmp(k, "kit2"))        in->kit2 = b;
+    else if (!strcmp(k, "kit2_offset")) in->kit2_offset = (int8_t)b;
+    else if (!strcmp(k, "kit_grit"))    in->kit_grit = b;
+    else return "unknown instrument field";
+    return NULL;
+}
+
 static int parse_instr(Parser *ps, char **tok, int n) {
     int id = n >= 2 ? hexnum(tok[1]) : -1;
     if (id < 0 || id >= GBT_NUM_INSTR) return fail(ps, ps->line, "bad instrument number");
-    GbtInstrument *in = &ps->s->instr[id];
     for (int i = 2; i < n; i++) {
         char *eq = strchr(tok[i], '=');
         if (!eq) return fail(ps, ps->line, "expected key=value");
         *eq = 0;
-        const char *k = tok[i], *v = eq + 1;
-        int x;
-        if (!strcmp(k, "pan")) {
-            if ((x = name_index(v, PAN_NAME, 4)) < 0) return fail(ps, ps->line, "bad pan");
-            in->pan = (uint8_t)x; continue;
-        }
-        if (!strcmp(k, "vib")) {
-            if ((x = name_index(v, VIB_NAME, 4)) < 0) return fail(ps, ps->line, "bad vib");
-            in->vib_shape = (uint8_t)x; continue;
-        }
-        if (!strcmp(k, "wave_loop")) {
-            if ((x = name_index(v, LOOP_NAME, 3)) < 0) return fail(ps, ps->line, "bad wave_loop");
-            in->wave_loop = (uint8_t)x; continue;
-        }
-        x = hexnum(v);
-        if (x == HEX_EMPTY) x = GBT_NONE;
-        if (x < 0 || x > 0xFF) return fail(ps, ps->line, "bad value");
-        uint8_t b = (uint8_t)x;
-        if      (!strcmp(k, "envelope"))    in->envelope = b;
-        else if (!strcmp(k, "volume"))      in->volume = b;
-        else if (!strcmp(k, "duty"))        in->duty = b;
-        else if (!strcmp(k, "length"))      in->length = b;
-        else if (!strcmp(k, "sweep"))       in->sweep = b;
-        else if (!strcmp(k, "finetune"))    in->finetune = (int8_t)b;
-        else if (!strcmp(k, "table"))       in->table = b;
-        else if (!strcmp(k, "table_step"))  in->table_step = b;
-        else if (!strcmp(k, "wave"))        in->wave = b;
-        else if (!strcmp(k, "wave_frames")) in->wave_frames = b;
-        else if (!strcmp(k, "wave_speed"))  in->wave_speed = b;
-        else if (!strcmp(k, "noise_7bit"))  in->noise_7bit = b;
-        else if (!strcmp(k, "kit"))         in->kit = b;
-        else if (!strcmp(k, "kit_loop"))    in->kit_loop = b;
-        else if (!strcmp(k, "kit2"))        in->kit2 = b;
-        else if (!strcmp(k, "kit2_offset")) in->kit2_offset = (int8_t)b;
-        else if (!strcmp(k, "kit_grit"))    in->kit_grit = b;
-        else return fail(ps, ps->line, "unknown instrument field");
+        const char *bad = s8_instr_field(&ps->s->instr[id], tok[i], eq + 1);
+        if (bad) return fail(ps, ps->line, bad);
     }
     return 0;
 }
@@ -461,7 +486,21 @@ static int parse_block(Parser *ps, char **tok, int n, BodyLine *body, int nbody)
     return fail(ps, hl, "unknown keyword");
 }
 
-int gbt_song_parse(GbtSong *s, const char *src, char *err, int errlen) {
+/* does the first line that isn't blank or a comment say "s8song 2"? */
+static int is_format2(const char *t) {
+    for (;;) {
+        while (is_ws(*t) || *t == '\n') t++;
+        if (*t != '#') break;
+        while (*t && *t != '\n') t++;
+    }
+    if (strncmp(t, "s8song", 6) || !is_ws(t[6])) return 0;
+    t += 6;
+    while (is_ws(*t)) t++;
+    return *t == '2' && (!t[1] || is_ws(t[1]) || t[1] == '\n');
+}
+
+static int parse_any(GbtSong *s, const char *src, const char *dir, char *err, int errlen) {
+    if (is_format2(src)) return s8_song_parse2(s, src, dir, err, errlen);
     Parser ps = { s, err, errlen, 0 };
     if (err && errlen > 0) err[0] = 0;
     size_t len = strlen(src);
@@ -516,6 +555,8 @@ int gbt_song_parse(GbtSong *s, const char *src, char *err, int errlen) {
     return ret;
 }
 
+int gbt_song_parse(GbtSong *s, const char *text, char *err, int errlen) { return parse_any(s, text, NULL, err, errlen); }
+
 int gbt_song_load(GbtSong *s, const char *path, char *err, int errlen) {
     FILE *f = fopen(path, "rb");
     if (!f) {
@@ -534,7 +575,9 @@ int gbt_song_load(GbtSong *s, const char *path, char *err, int errlen) {
         return -1;
     }
     text[size] = 0;
-    int r = gbt_song_parse(s, text, err, errlen);
+    char dir[512];
+    folder_of(path, dir, sizeof dir);
+    int r = parse_any(s, text, dir, err, errlen);
     free(text);
     return r;
 }

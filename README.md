@@ -10,7 +10,10 @@ emulator, in plain C99.
 - **`gbtrack`**: tracker / sound driver modelled on how Game Boy trackers
   work: song → chains → phrases, instruments, tables, grooves, wave synth,
   sample drum kits, live mode.
-- **`.s8`**: a plain-text song format you can read, diff and write by hand.
+- **`.s8`**: a plain-text song format you can read, diff and write by hand:
+  named instruments, sections, and parts written as lines of steps
+  ([`docs/FORMAT.md`](docs/FORMAT.md)). `./song --convert old.s8 new.s8`
+  rewrites a song of the first version, and checks it sounds the same.
 - **`editor`**: a terminal tracker editor: edit while the song plays.
 - **`play`**: a minimal real-time player with keyboard jamming. `./play sound.wav`
   plays a `.wav`, such as one from `./song`.
@@ -489,29 +492,36 @@ system MIDI API (winmm) on Windows.
 ## Song format (`.s8`)
 
 ```
-s8song 1
-tempo 140
-instr 00 envelope=C3 vib=sine        # only non-default fields
-instr 06 kit=00                      # drum kit instrument (WAV channel)
+s8song 2
+tempo 128
 
-chain 00                             # PHRASE TRANSPOSE (hex, signed)
-  00 00
-  01 00
+instrument lead  pulse1 volume 11 fade 3 vibrato sine
+instrument chord pulse2 volume 7 fade 2 duty 25% pan left
+instrument kick  noise  volume 15 fade 2 note C2
+instrument hat   noise  volume 5 fade 1 metallic note C8
 
-phrase 00                            # NOTE INSTR CMD, 16 rows
-  E-5 00 ---
-  --- -- ---
-  G-5 00 V43
-  ...
+section verse
+  lead   E5 . G5 . C6 . . B5 . . G5 . E5:V42 . . .
+       | A5 . . . E5 . A5 . C6 . B5 . A5:V42 . . .
+  chord  C4maj . . . . . . . . . . . . . . .
+       | A3min . . . . . . . . . . . . . . .
+  kick   x... .... x.x. ....
+  hat    ..x. ..x. .... ..x.
 
-song                                 # ROW PU1 PU2 WAV NOI
-  00 00 01 02 03
+song verse verse
 ```
 
-Tables, grooves, waves and kit samples have their own blocks. The full
-description is at the top of [`gbtsong.c`](gbtsong.c), and the command list
-(`A C D E F G H K L M O P R S T V W Z`) is at the top of
-[`gbtrack.h`](gbtrack.h).
+A section is a few bars all four channels play together; a part shorter
+than its section repeats. Effects are written after a colon (`E5:V42`); the
+command list (`A C D E F G H K L M O P R S T V W Z`) is at the top of
+[`gbtrack.h`](gbtrack.h). [`docs/FORMAT.md`](docs/FORMAT.md) has all of it:
+tables, grooves, synths, waves and drum kits.
+
+Songs of the first version (`s8song 1`: numbered chains and phrases, in
+hex; described at the top of [`gbtsong.c`](gbtsong.c)) still load, and the
+editor saves a song in the version it was opened in. `./song --convert
+old.s8 new.s8` rewrites one in the new version, then plays both and keeps
+the result only if they sound exactly the same.
 
 ## Library
 
