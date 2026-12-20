@@ -1,5 +1,7 @@
-/* s8audio.c - lock-free UI -> audio bridge on top of miniaudio. C11. */
+/* s8audio.c - lock-free UI -> audio bridge on top of SDL2's audio. C11. */
 #define _DEFAULT_SOURCE
+#define SDL_MAIN_HANDLED
+#include <SDL.h>
 #include "s8audio.h"
 #include "midi.h"
 #include <stdatomic.h>
@@ -18,14 +20,6 @@ static void sleep_ms(int ms) { Sleep((DWORD)ms); }
 #include <unistd.h>
 static void sleep_ms(int ms) { struct timespec ts = { 0, ms * 1000000L }; nanosleep(&ts, NULL); }
 #endif
-
-#define MA_NO_DECODING
-#define MA_NO_ENCODING
-#define MA_NO_GENERATION
-#define MA_NO_RESOURCE_MANAGER
-#define MA_NO_NODE_GRAPH
-#define MA_NO_ENGINE
-#include "third_party/miniaudio.h"
 
 enum { MSG_PATCH, MSG_PLAY, MSG_STOP, MSG_NOTE, MSG_MUTE, MSG_LIVE, MSG_QUEUE, MSG_MODEL, MSG_TEMPO,
        MSG_PLAY_CHAIN, MSG_PLAY_PHRASE, MSG_MIDI, MSG_SYNC };
@@ -61,8 +55,7 @@ static const GbtSong *ui_song;                /* UI thread's song              *
 static GbtSong audio_song;                        /* what the audio thread has     */
 static GbtSong play_song;                     /* audio thread only             */
 static GbtPlayer player;                      /* audio thread only             */
-static ma_device device;
-static int device_open;
+static SDL_AudioDeviceID device;               /* 0: none open */
 static int midi_events;                       /* audio thread: MIDI events seen */
 
 /* status: seqlock, written by the audio thread. The payload is copied word
@@ -157,8 +150,9 @@ static void handle(const Msg *m) {
     }
 }
 
-static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
-    (void)dev; (void)in;
+static void audio_cb(void *user, Uint8 *out, int bytes) {
+    int frames = bytes / 4;
+    (void)user;
     Queue *qs[2] = { &ui_q, &midi_q };
     for (int i = 0; i < 2; i++) {
         Queue *q = qs[i];
@@ -167,7 +161,7 @@ static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames
         for (; h != t; h++) handle(&q->buf[h & (q->size - 1)]);
         atomic_store_explicit(&q->head, h, memory_order_release);
     }
-    gbt_render(&player, (int16_t *)out, (int)frames);
+    gbt_render(&player, (int16_t *)out, frames);
     publish_status();
 }
 
@@ -425,6 +419,21 @@ static void midi_close(void) {
 }
 #endif
 
+/* the default output, at exactly `rate` (SDL converts if the device can't) */
+static int open_device(int rate, int frames, SDL_AudioCallback cb, const char **device_name) {
+    SDL_SetMainReady();
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) return -1;
+    SDL_AudioSpec want;
+    SDL_zero(want);
+    want.freq = rate; want.format = AUDIO_S16SYS; want.channels = 2;
+    want.samples = (Uint16)frames; want.callback = cb;
+    device = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
+    if (!device) { SDL_QuitSubSystem(SDL_INIT_AUDIO); return -1; }
+    if (device_name) *device_name = SDL_GetCurrentAudioDriver();
+    SDL_PauseAudioDevice(device, 0);
+    return 0;
+}
+
 int s8a_start(const GbtSong *song, int rate, const char **device_name) {
     ui_song = song;
     audio_song = *song;
@@ -432,17 +441,7 @@ int s8a_start(const GbtSong *song, int rate, const char **device_name) {
     gbt_init(&player, &play_song, rate);
     publish_status();
 
-    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
-    cfg.playback.format   = ma_format_s16;
-    cfg.playback.channels = 2;
-    cfg.sampleRate        = (ma_uint32)rate;
-    cfg.periodSizeInMilliseconds = 10;            /* low latency for previews */
-    cfg.dataCallback      = audio_cb;
-    if (ma_device_init(NULL, &cfg, &device) != MA_SUCCESS) return -1;
-    device_open = 1;
-    if (ma_device_start(&device) != MA_SUCCESS) { s8a_close(); return -1; }
-    if (device_name) *device_name = device.playback.name;
-    return 0;
+    return open_device(rate, 256, audio_cb, device_name);  /* 256 frames: ~6 ms, for previews */
 }
 
 /* ---- plain PCM playback (a .wav), on its own device ---- */
@@ -450,10 +449,11 @@ static const int16_t *pcm_data;
 static int pcm_frames;
 static atomic_int pcm_at;                         /* frames played, audio thread */
 
-static void pcm_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
-    (void)dev; (void)in;
+static void pcm_cb(void *user, Uint8 *out, int bytes) {
+    int frames = bytes / 4;
+    (void)user;
     int at = atomic_load_explicit(&pcm_at, memory_order_relaxed);
-    int n = pcm_frames - at < (int)frames ? pcm_frames - at : (int)frames;
+    int n = pcm_frames - at < frames ? pcm_frames - at : frames;
     if (n > 0) memcpy(out, pcm_data + 2 * (size_t)at, (size_t)n * 4);
     else n = 0;
     memset((int16_t *)out + 2 * n, 0, ((size_t)frames - (size_t)n) * 4);
@@ -464,27 +464,17 @@ int s8a_start_pcm(const int16_t *pcm, int frames, int rate, const char **device_
     pcm_data = pcm;
     pcm_frames = frames;
     atomic_store(&pcm_at, 0);
-    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
-    cfg.playback.format   = ma_format_s16;
-    cfg.playback.channels = 2;
-    cfg.sampleRate        = (ma_uint32)rate;  /* miniaudio converts if the device can't */
-    cfg.dataCallback      = pcm_cb;
-    if (ma_device_init(NULL, &cfg, &device) != MA_SUCCESS) return -1;
-    device_open = 1;
-    if (ma_device_start(&device) != MA_SUCCESS) { s8a_close(); return -1; }
-    if (device_name) *device_name = device.playback.name;
-    return 0;
+    return open_device(rate, 1024, pcm_cb, device_name);
 }
 
 int s8a_pcm_pos(void) { return atomic_load_explicit(&pcm_at, memory_order_acquire); }
 
 void s8a_pcm_pause(int paused) {
-    if (!device_open) return;
-    if (paused) ma_device_stop(&device); else ma_device_start(&device);
+    if (device) SDL_PauseAudioDevice(device, paused);
 }
 
 void s8a_close(void) {
     midi_close();
-    if (device_open) ma_device_uninit(&device);
-    device_open = 0;
+    if (device) { SDL_CloseAudioDevice(device); SDL_QuitSubSystem(SDL_INIT_AUDIO); }
+    device = 0;
 }

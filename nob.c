@@ -30,15 +30,16 @@
 
 
 /* The sound library: no dependencies, not even libm. */
-static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "gbtsong2.c", "midi.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbstate.c", "gbrip.c", "m3u.c", "speech.c",
+static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "gbtsong2.c", "gbtarr.c", "midi.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbstate.c", "gbrip.c", "m3u.c", "speech.c",
                                  "inflate.c", "vgm.c", "gbtexport.c", "gbtsynth.c" };
 static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbstate.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h" };
 /* Every object is rebuilt when any of these change (simple and safe). */
 static const char *ALL_HDR[] = { "gbvideo.h", "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbstate.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
                                  "demo.h", "s8audio.h", "editor.h", "term.h", "msvc.h", "gbtsong.h" };
-/* the terminal layer (programs with audio) and the editor's other files */
+/* the terminal layer (terminal programs with sound) and the editors' other files */
 static const char *TERM_SRC[] = { "term.c" };
 static const char *EDITOR_SRC[] = { "edit.c", "draw.c" };
+static const char *STUDIO_SRC[] = { "studio_ui.c", "font.h", "studio.h" };
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #define DEFAULT_CC  "cl"
@@ -131,12 +132,9 @@ static int stale(const char *out, const char *src, const char **extra, size_t n_
 static bool compile(Cmd *cmd, Procs *procs, const char *src, bool atomics, bool strict) {
     const char *obj = obj_of(src);
     int r;
-    if (!strict) {                                  /* third-party: own header only */
-        const char *deps[] = { src, "third_party/miniaudio.h" };
+    if (!strict) {                                  /* third-party: own file only */
+        const char *deps[] = { src };
         r = needs_rebuild(obj, deps, ARRAY_LEN(deps));
-    } else if (!strcmp(src, "s8audio.c")) {
-        const char *extra[] = { "third_party/miniaudio.h" };
-        r = stale(obj, src, extra, 1);
     } else r = stale(obj, src, NULL, 0);
     if (r < 0) return false;
     if (r == 0) return true;
@@ -152,8 +150,6 @@ static bool build_lib(Cmd *cmd) {
     for (size_t i = 0; i < ARRAY_LEN(LIB_SRC); i++)
         if (!compile(cmd, &procs, LIB_SRC[i], false, true)) return false;
     if (!compile(cmd, &procs, "demo.c", false, true)) return false;
-    if (!compile(cmd, &procs, "s8audio.c", true, true)) return false;   /* C11 atomics */
-    if (!compile(cmd, &procs, "miniaudio_impl.c", false, false)) return false; /* third-party */
     if (!procs_wait_and_reset(&procs)) return false;
 
     const char *objs[ARRAY_LEN(LIB_SRC)];
@@ -165,46 +161,6 @@ static bool build_lib(Cmd *cmd) {
     if (msvc()) cmd_append(cmd, "lib", "/nologo", temp_sprintf("/OUT:%s", LIB));
     else cmd_append(cmd, ar(), "rcs", LIB);
     for (size_t i = 0; i < ARRAY_LEN(objs); i++) cmd_append(cmd, objs[i]);
-    return cmd_run(cmd);
-}
-
-/* link a program: main source + extra objects + libs8.a [+ audio libs] */
-enum { P_PLAIN = 0, P_AUDIO = 1, P_CXX = 2, P_GBS = 4, P_EDITOR = 8 };
-static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
-    bool audio = kind & (P_AUDIO | P_GBS), tracker_audio = kind & P_AUDIO;
-    bool cplusplus = kind & P_CXX, demo = !cplusplus && !(kind & P_GBS);
-    const char *extra[8];
-    size_t n_extra = 0;
-    extra[n_extra++] = LIB;
-    if (demo) extra[n_extra++] = obj_of("demo.c");
-    if (tracker_audio) extra[n_extra++] = obj_of("s8audio.c");
-    if (audio) extra[n_extra++] = obj_of("miniaudio_impl.c");
-    if (audio) extra[n_extra++] = TERM_SRC[0];
-    if (kind & P_EDITOR)
-        for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) extra[n_extra++] = EDITOR_SRC[i];
-    out = exe(out);
-    int r = stale(out, src, extra, n_extra);
-    if (r < 0) return false;
-    if (r == 0) return true;
-    if (cplusplus && msvc()) cmd_append(cmd, cxx(), "/nologo", "/EHsc", "/W3", "/utf-8");
-    else if (cplusplus) cmd_append(cmd, cxx(), clang_vs() ? "-std=c++14" : "-std=c++11", "-Wall", "-Wextra");
-    else append_cc(cmd, kind & P_GBS);
-    append_out(cmd, out);
-    cmd_append(cmd, src);
-    if (audio) cmd_append(cmd, TERM_SRC[0]);
-    if (kind & P_EDITOR)
-        for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) cmd_append(cmd, EDITOR_SRC[i]);
-    if (tracker_audio) cmd_append(cmd, obj_of("s8audio.c"));
-    if (audio) cmd_append(cmd, obj_of("miniaudio_impl.c"));
-    if (demo) cmd_append(cmd, obj_of("demo.c"));
-    cmd_append(cmd, LIB);
-    /* miniaudio needs these; the library itself does not */
-    if (audio && !windows()) cmd_append(cmd, "-lpthread", "-lm", "-ldl");
-    if (audio && windows() && !msvc() && !clang_vs()) cmd_append(cmd, "-lm");
-    if (tracker_audio && windows()) cmd_append(cmd, msvc() ? "winmm.lib" : "-lwinmm");          /* MIDI input */
-#ifdef __APPLE__
-    if (tracker_audio) cmd_append(cmd, "-framework", "CoreMIDI", "-framework", "CoreFoundation");
-#endif
     return cmd_run(cmd);
 }
 
@@ -233,10 +189,14 @@ static bool fetch_sdl2(Cmd *cmd) {
    downloaded, pkg-config or sdl2-config. NULL: not there, and ./gb isn't built. */
 static const char *sdl2(Cmd *cmd) {
     static const char *const ask[][4] = { { "pkg-config", "--cflags", "--libs", "sdl2" }, { "sdl2-config", "--cflags", "--libs", NULL } };
+    static bool asked;
+    static const char *cached;
+    if (asked) return cached;
+    asked = true;
     const char *env = getenv("S8_SDL2"), *out = "sdl2.tmp", *found = NULL;
-    if (env && *env) return env;
+    if (env && *env) return cached = env;
     if (windows() && file_exists(temp_sprintf("%s/SDL2.dll", sdl2_dir("bin"))) == 1)
-        return temp_sprintf("-I%s%s -L%s -lSDL2", sdl2_dir("include"), sdl2_vc() ? "" : "/SDL2", sdl2_dir("lib"));
+        return cached = strdup(temp_sprintf("-I%s%s -L%s -lSDL2", sdl2_dir("include"), sdl2_vc() ? "" : "/SDL2", sdl2_dir("lib")));
     if (sdl2_vc()) return NULL;
 #ifndef _WIN32
     if (windows()) return NULL;                     /* those would answer for this system */
@@ -248,7 +208,7 @@ static const char *sdl2(Cmd *cmd) {
         minimal_log_level = NO_LOGS;
         if (cmd_run(cmd, .stdout_path = out, .stderr_path = "sdl2err.tmp") && read_entire_file(out, &sb)) {
             sb_append_null(&sb);
-            found = temp_strdup(sb.items);
+            found = strdup(sb.items);
         }
         cmd->count = 0;
         sb_free(sb);
@@ -256,7 +216,7 @@ static const char *sdl2(Cmd *cmd) {
     if (file_exists(out) == 1) delete_file(out);
     if (file_exists("sdl2err.tmp") == 1) delete_file("sdl2err.tmp");
     minimal_log_level = level;
-    return found;
+    return cached = found;
 }
 
 /* append the options that gb.c needs; not e.g. -Dmain=SDL_main or -mwindows */
@@ -271,7 +231,62 @@ static void append_sdl2(Cmd *cmd, const char *flags, bool libs) {
     }
 }
 
-/* the game player, if SDL2 is there; gb_test includes gb.c */
+/* link a program: main source + extra sources + libs8.a. Programs that
+   play sound use SDL2's audio (P_AUDIO, P_GBS, P_STUDIO); without SDL2
+   they are not built. */
+enum { P_PLAIN = 0, P_AUDIO = 1, P_CXX = 2, P_GBS = 4, P_EDITOR = 8, P_STUDIO = 16 };
+static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
+    bool sdl = kind & (P_AUDIO | P_GBS | P_STUDIO), tracker = kind & (P_AUDIO | P_STUDIO), term = kind & (P_AUDIO | P_GBS);
+    bool cplusplus = kind & P_CXX, demo = !cplusplus && !(kind & P_GBS);
+    const char *flags = sdl ? sdl2(cmd) : NULL;
+    if (sdl && !flags) {
+        nob_log(WARNING, "SDL2 not found: ./%s is not built (%s)", out,
+                windows() ? "nob fetch-sdl2 gets it" : "Debian, Ubuntu: apt install libsdl2-dev");
+        return true;
+    }
+    const char *extra[12];
+    size_t n_extra = 0;
+    extra[n_extra++] = LIB;
+    if (demo) extra[n_extra++] = obj_of("demo.c");
+    if (tracker) extra[n_extra++] = "s8audio.c";
+    if (term) extra[n_extra++] = TERM_SRC[0];
+    if (kind & P_EDITOR)
+        for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) extra[n_extra++] = EDITOR_SRC[i];
+    if (kind & P_STUDIO)
+        for (size_t i = 0; i < ARRAY_LEN(STUDIO_SRC); i++) extra[n_extra++] = STUDIO_SRC[i];
+    out = exe(out);
+    int r = stale(out, src, extra, n_extra);
+    if (r < 0) return false;
+    if (r == 0) return true;
+    if (cplusplus && msvc()) cmd_append(cmd, cxx(), "/nologo", "/EHsc", "/W3", "/utf-8");
+    else if (cplusplus) cmd_append(cmd, cxx(), clang_vs() ? "-std=c++14" : "-std=c++11", "-Wall", "-Wextra");
+    else append_cc(cmd, sdl);                       /* the audio code uses C11 atomics */
+    if (sdl) append_sdl2(cmd, flags, false);
+    append_out(cmd, out);
+    cmd_append(cmd, src);
+    if (term) cmd_append(cmd, TERM_SRC[0]);
+    if (kind & P_EDITOR)
+        for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) cmd_append(cmd, EDITOR_SRC[i]);
+    if (kind & P_STUDIO) cmd_append(cmd, STUDIO_SRC[0]);
+    if (tracker) cmd_append(cmd, "s8audio.c");
+    if (demo) cmd_append(cmd, obj_of("demo.c"));
+    cmd_append(cmd, LIB);
+    bool window = (kind & P_STUDIO) && windows();   /* a window, no console */
+    if (msvc()) {
+        cmd_append(cmd, "/link");
+        if (window) cmd_append(cmd, "/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup");
+    } else if (window && clang_vs()) cmd_append(cmd, "-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/ENTRY:mainCRTStartup");
+    else if (window) cmd_append(cmd, "-mwindows");
+    if (sdl) append_sdl2(cmd, flags, true);
+    if (tracker && windows()) cmd_append(cmd, msvc() ? "winmm.lib" : "-lwinmm");          /* MIDI input */
+    if (tracker && !windows()) cmd_append(cmd, "-lpthread");                              /* its thread */
+#ifdef __APPLE__
+    if (tracker) cmd_append(cmd, "-framework", "CoreMIDI", "-framework", "CoreFoundation");
+#endif
+    return cmd_run(cmd);
+}
+
+/* the game player, if SDL2 is there; gb_test includes gb.c *//* the game player, if SDL2 is there; gb_test includes gb.c */
 static bool build_gb(Cmd *cmd, const char *out, const char *src, bool *built) {
     const char *flags = sdl2(cmd), *extra[] = { LIB, "gb.c", "palettes.h" };
     *built = flags != NULL;
@@ -304,6 +319,7 @@ static bool build_all(Cmd *cmd) {
         && link_prog(cmd, "play", "play.c", P_AUDIO)
         && link_prog(cmd, "editor", "editor.c", P_AUDIO | P_EDITOR)
         && link_prog(cmd, "gbs", "gbs.c", P_GBS)
+        && link_prog(cmd, "studio", "studio.c", P_STUDIO)
         && build_gb(cmd, "gb", "gb.c", &gb);
 }
 
@@ -469,7 +485,7 @@ static bool web(Cmd *cmd) {
     cmd_append(cmd, clang && *clang ? clang : "clang", "--target=wasm32", "-std=c99", "-O2",
                "-Wall", "-Wextra", "-ffp-contract=off", "-ffreestanding", "-nostdlib", "-nostdlibinc",
                "-Iweb/libc", "-Wl,--no-entry", "-Wl,--strip-all", "-Wl,-z,stack-size=1048576", "-o", "web/s8.wasm",
-               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbtsong2.c", "speech.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbstate.c", "gbrip.c",
+               "web/s8web.c", "web/libc.c", "gbapu.c", "gbtrack.c", "gbtsong.c", "gbtsong2.c", "gbtarr.c", "speech.c", "gbcpu.c", "gbsys.c", "gbvideo.c", "gbstate.c", "gbrip.c",
                "vgm.c", "inflate.c", "gbtsynth.c");
     if (!cmd_run(cmd)) return false;
     return copy_file("examples/first_song.s8", "web/first_song.s8");
@@ -482,9 +498,9 @@ static bool dist(Cmd *cmd, const char *name) {
     if (!mkdir_if_not_exists("dist") || !mkdir_if_not_exists(dir) ||
         !mkdir_if_not_exists(temp_sprintf("%s/docs", dir)) ||
         !mkdir_if_not_exists(temp_sprintf("%s/examples", dir))) return false;
-    static const char *progs[] = { "song", "play", "editor", "gbs", "gb" };
+    static const char *progs[] = { "song", "studio", "play", "editor", "gbs", "gb" };
     for (size_t i = 0; i < ARRAY_LEN(progs); i++)
-        if (i < 4 || file_exists(exe(progs[i])) == 1)           /* no gb without SDL2 */
+        if (i < 1 || file_exists(exe(progs[i])) == 1)           /* the rest need SDL2 */
         if (!copy_file(exe(progs[i]), temp_sprintf("%s/%s", dir, exe(progs[i])))) return false;
     if (windows() && file_exists("SDL2.dll") == 1 && !copy_file("SDL2.dll", temp_sprintf("%s/SDL2.dll", dir))) return false;
     return copy_file("README.md", temp_sprintf("%s/README.md", dir))
@@ -496,7 +512,7 @@ static bool dist(Cmd *cmd, const char *name) {
 static void clean(void) {
     static const char *files[] = {
         "song", "play", "editor", "gbs", "song.wav", "libs8.a", "s8.lib", "nob.obj",
-        "demo.o", "s8audio.o", "miniaudio_impl.o", "demo.obj", "s8audio.obj", "miniaudio_impl.obj",
+        "demo.o", "s8audio.o", "miniaudio_impl.o", "demo.obj", "s8audio.obj", "miniaudio_impl.obj", "studio",
         "tests/run_tests", "tests/run_accuracy", "tests/romtest", "tests/cxx_check", "tests/fuzz", "gb", "tests/gb_test" };
     for (size_t i = 0; i < ARRAY_LEN(files); i++) {
         if (file_exists(files[i]) == 1) delete_file(files[i]);

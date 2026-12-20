@@ -1,0 +1,147 @@
+/* studio_ui.c - the studio's immediate-mode UI (see studio.h). */
+#include "studio.h"
+#include "font.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+int ui_init(Ui *ui, SDL_Renderer *r, int scale) {
+    memset(ui, 0, sizeof *ui);
+    ui->r = r;
+    ui->scale = scale;
+    ui->cw = 6 * scale;
+    ui->ch = 9 * scale;
+    /* the font as one texture: glyph c at x = (c - 32) * 6 */
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 95 * 6, 8, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!s) return -1;
+    SDL_LockSurface(s);
+    for (int g = 0; g < 95; g++)
+        for (int y = 0; y < 7; y++)
+            for (int x = 0; x < 5; x++) {
+                Uint32 *px = (Uint32 *)((Uint8 *)s->pixels + (y + 1) * s->pitch) + g * 6 + x;
+                *px = FONT5X7[g][y] >> (4 - x) & 1 ? SDL_MapRGBA(s->format, 255, 255, 255, 255) : 0;
+            }
+    SDL_UnlockSurface(s);
+    ui->font = SDL_CreateTextureFromSurface(r, s);
+    SDL_FreeSurface(s);
+    if (!ui->font) return -1;
+    SDL_SetTextureBlendMode(ui->font, SDL_BLENDMODE_BLEND);
+    return 0;
+}
+
+void ui_free(Ui *ui) { if (ui->font) SDL_DestroyTexture(ui->font); ui->font = NULL; }
+
+void ui_event(Ui *ui, const SDL_Event *e) {
+    switch (e->type) {
+    case SDL_MOUSEMOTION: ui->mx = e->motion.x; ui->my = e->motion.y; break;
+    case SDL_MOUSEBUTTONDOWN:
+        ui->mx = e->button.x; ui->my = e->button.y;
+        if (e->button.button == SDL_BUTTON_LEFT) { ui->down = 1; ui->pressed = 1; }
+        if (e->button.button == SDL_BUTTON_RIGHT) { ui->rdown = 1; ui->rpressed = 1; }
+        break;
+    case SDL_MOUSEBUTTONUP:
+        if (e->button.button == SDL_BUTTON_LEFT) { ui->down = 0; ui->released = 1; }
+        if (e->button.button == SDL_BUTTON_RIGHT) { ui->rdown = 0; ui->rreleased = 1; }
+        break;
+    case SDL_MOUSEWHEEL: ui->wheel += e->wheel.y; break;
+    case SDL_KEYDOWN: case SDL_KEYUP: {
+        SDL_Keymod m = SDL_GetModState();
+        ui->shift = (m & KMOD_SHIFT) != 0;
+        ui->ctrl = (m & (KMOD_CTRL | KMOD_GUI)) != 0;
+        break;
+    }
+    case SDL_WINDOWEVENT:
+        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) { ui->down = ui->rdown = 0; ui->active = 0; }
+        break;
+    }
+}
+
+void ui_end_frame(Ui *ui) {
+    ui->pressed = ui->rpressed = ui->released = ui->rreleased = 0;
+    ui->wheel = 0;
+    ui->clicked_on = 0;
+    if (!ui->down) ui->active = 0;
+}
+
+int ui_in(const Ui *ui, Rect r) { return ui->mx >= r.x && ui->mx < r.x + r.w && ui->my >= r.y && ui->my < r.y + r.h; }
+
+static void color(Ui *ui, uint32_t rgb) {
+    SDL_SetRenderDrawColor(ui->r, (Uint8)(rgb >> 16), (Uint8)(rgb >> 8), (Uint8)rgb, 255);
+}
+
+void ui_fill(Ui *ui, Rect r, uint32_t rgb) {
+    SDL_Rect s = { r.x, r.y, r.w, r.h };
+    color(ui, rgb);
+    SDL_RenderFillRect(ui->r, &s);
+}
+
+void ui_box(Ui *ui, Rect r, uint32_t rgb) {
+    SDL_Rect s = { r.x, r.y, r.w, r.h };
+    color(ui, rgb);
+    SDL_RenderDrawRect(ui->r, &s);
+}
+
+void ui_clip(Ui *ui, const Rect *r) {
+    if (!r) { SDL_RenderSetClipRect(ui->r, NULL); return; }
+    SDL_Rect s = { r->x, r->y, r->w, r->h };
+    SDL_RenderSetClipRect(ui->r, &s);
+}
+
+int ui_text_w(const Ui *ui, const char *s) { return (int)strlen(s) * ui->cw; }
+
+int ui_text(Ui *ui, int x, int y, const char *s, uint32_t rgb) {
+    SDL_SetTextureColorMod(ui->font, (Uint8)(rgb >> 16), (Uint8)(rgb >> 8), (Uint8)rgb);
+    int x0 = x;
+    for (; *s; s++, x += ui->cw) {
+        unsigned c = (unsigned char)*s;
+        if (c <= 32 || c > 126) continue;
+        SDL_Rect from = { (int)(c - 32) * 6, 0, 6, 8 }, to = { x, y, 6 * ui->scale, 8 * ui->scale };
+        SDL_RenderCopy(ui->r, ui->font, &from, &to);
+    }
+    return x - x0;
+}
+
+int ui_textf(Ui *ui, int x, int y, uint32_t rgb, const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    return ui_text(ui, x, y, buf, rgb);
+}
+
+void ui_text_in(Ui *ui, Rect r, const char *s, uint32_t rgb) {
+    char buf[128];
+    int fit = r.w / ui->cw;
+    if (fit <= 0) return;
+    snprintf(buf, sizeof buf, "%s", s);
+    if ((int)strlen(buf) > fit && fit < (int)sizeof buf) buf[fit] = 0;
+    ui_text(ui, r.x + (r.w - ui_text_w(ui, buf)) / 2, r.y + (r.h - 8 * ui->scale) / 2, buf, rgb);
+}
+
+int ui_button(Ui *ui, Rect r, const char *label, int on) {
+    int hover = ui_in(ui, r) && !ui->active;
+    ui_fill(ui, r, on ? C_ON : hover ? C_HOVER : C_BUTTON);
+    ui_text_in(ui, r, label, on ? 0xffffff : C_TEXT);
+    if (hover && ui->pressed && !ui->clicked_on) { ui->clicked_on = 1; return 1; }
+    return 0;
+}
+
+int ui_slider(Ui *ui, int id, Rect r, const char *label, int *v, int lo, int hi, const char *shown) {
+    int old = *v, hover = ui_in(ui, r);
+    if (hover && ui->pressed && !ui->clicked_on && !ui->active) { ui->active = id; ui->clicked_on = 1; }
+    if (ui->active == id && ui->down && r.w > 1) {
+        int n = lo + (int)(((long)(ui->mx - r.x) * (hi - lo) + r.w / 2) / (r.w - 1));
+        *v = n < lo ? lo : n > hi ? hi : n;
+    } else if (hover && ui->wheel && !ui->active) {
+        int n = *v + (ui->wheel > 0 ? 1 : -1);
+        *v = n < lo ? lo : n > hi ? hi : n;
+    }
+    ui_fill(ui, r, hover || ui->active == id ? C_HOVER : C_BUTTON);
+    if (hi > lo) ui_fill(ui, rect(r.x, r.y, (int)((long)r.w * (*v - lo) / (hi - lo)), r.h), C_ON);
+    char buf[64];
+    if (shown) snprintf(buf, sizeof buf, "%s %s", label, shown);
+    else snprintf(buf, sizeof buf, "%s %d", label, *v);
+    ui_text(ui, r.x + ui->cw / 2, r.y + (r.h - 8 * ui->scale) / 2, buf, C_TEXT);
+    return *v != old;
+}

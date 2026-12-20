@@ -1,4 +1,4 @@
-/* s8audio.h - real-time playback of a GbtSong through miniaudio, without
+/* s8audio.h - real-time playback of a GbtSong through SDL2's audio, without
  * locks between the UI thread and the audio thread.
  *
  * The UI owns its song. s8a_sync() diffs it against what the audio thread

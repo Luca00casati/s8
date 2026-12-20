@@ -86,19 +86,12 @@ typedef struct {                            /* one line of a section */
     char label[40];
     GbtStep st[MAX_STEPS];
 } Part;
-enum { CH_ABSENT, CH_PART, CH_RESTART };
-typedef struct {
-    char name[GBT_NAME_LEN];
-    int bars, has[GBT_CHANNELS], chain[GBT_CHANNELS], listed;
-} Section;
-
 typedef struct {
     GbtSong *s;
     const char *dir;
     char *err; int errlen;
-    Section *sec; int nsec;
-    int ninstr, nphrase, nchain;
-    int row, saw_song;
+    GbtArrangement arr;
+    int ninstr, saw_song, song_line;
 } Reader;
 
 static int fail(Reader *rd, int line, const char *fmt, ...) {
@@ -399,47 +392,6 @@ static int read_kit(Reader *rd, Block *b, char *p) {
 }
 
 /* ---- sections ---- */
-/* the same bar again, or the same a few semitones up or down? */
-static int phrase_for(Reader *rd, const GbtStep st[STEPS], int ch, int8_t *transpose) {
-    GbtSong *s = rd->s;
-    *transpose = 0;
-    for (int p = 0; p < rd->nphrase; p++)
-        if (!memcmp(s->phrases[p].row, st, sizeof s->phrases[p].row)) return p;
-    int can = ch != GBT_NOI;                                  /* noise isn't transposed, nor are kits */
-    for (int i = 0; i < STEPS && ch == GBT_WAV; i++)
-        if (st[i].note && (st[i].instr == GBT_NONE || s->instr[st[i].instr].kit != GBT_NONE)) can = 0;
-    for (int p = 0; p < rd->nphrase && can; p++) {
-        const GbtStep *o = s->phrases[p].row;
-        int by = 0, seen = 0, ok = 1;
-        for (int i = 0; i < STEPS && ok; i++) {
-            ok = !o[i].note == !st[i].note && o[i].instr == st[i].instr && o[i].cmd == st[i].cmd && o[i].param == st[i].param;
-            if (!ok || !st[i].note) continue;
-            int d = st[i].note - o[i].note;
-            if (seen && d != by) ok = 0;
-            by = d; seen = 1;
-        }
-        if (ok && seen) { *transpose = (int8_t)by; return p; }
-    }
-    if (rd->nphrase >= GBT_NUM_PHRASES) return -1;
-    memcpy(s->phrases[rd->nphrase].row, st, sizeof s->phrases[0].row);
-    return rd->nphrase++;
-}
-
-static int chain_for(Reader *rd, const GbtStep *st, int bars, int ch, int line) {
-    GbtChain c;
-    memset(c.phrase, GBT_NONE, sizeof c.phrase);
-    memset(c.transpose, 0, sizeof c.transpose);
-    for (int b = 0; b < bars; b++) {
-        int p = phrase_for(rd, st + b * STEPS, ch, &c.transpose[b]);
-        if (p < 0) { fail(rd, line, "too much music: more than %d different bars", GBT_NUM_PHRASES); return -1; }
-        c.phrase[b] = (uint8_t)p;
-    }
-    for (int i = 0; i < rd->nchain; i++) if (!memcmp(&rd->s->chains[i], &c, sizeof c)) return i;
-    if (rd->nchain >= GBT_NUM_CHAINS) { fail(rd, line, "too much music: more than %d different parts", GBT_NUM_CHAINS); return -1; }
-    rd->s->chains[rd->nchain] = c;
-    return rd->nchain++;
-}
-
 static int bad_step(Reader *rd, int line, const Part *pt, const char *w) {
     return fail(rd, line, "%s: %s isn't a step (a note like C4 or F#3, or . x ~ off)", pt->label, w);
 }
@@ -500,16 +452,21 @@ static int read_steps(Reader *rd, Part *pt, char *p, int line, int instr, int xn
     return 0;
 }
 
+static int find_section(const Reader *rd, const char *name) {
+    for (int i = 0; i < rd->arr.nsec; i++) if (!strcmp(rd->arr.sec[i].name, name)) return i;
+    return -1;
+}
+
 static int read_section(Reader *rd, Block *b, char *p) {
     GbtSong *s = rd->s;
     int line = b->head.line, bars = 0, is_free = 0, ret = 0, nparts = 0, longest = 0;
     char *w = word(&p);
     if (!w || !good_name(w)) return fail(rd, line, "a section needs a name: letters, digits, - and _, up to 15");
-    for (int i = 0; i < rd->nsec; i++) if (!strcmp(rd->sec[i].name, w)) return fail(rd, line, "there are two sections called %s", w);
-    if (rd->nsec >= MAX_SECS) return fail(rd, line, "too many sections");
-    Section *sec = &rd->sec[rd->nsec];
-    memset(sec, 0, sizeof *sec);
-    snprintf(sec->name, sizeof sec->name, "%s", w);
+    if (find_section(rd, w) >= 0) return fail(rd, line, "there are two sections called %s", w);
+    if (rd->arr.nsec >= MAX_SECS) return fail(rd, line, "too many sections");
+    char name[GBT_NAME_LEN];
+    snprintf(name, sizeof name, "%s", w);
+    uint8_t has[GBT_CHANNELS] = { GBT_PART_SILENT, GBT_PART_SILENT, GBT_PART_SILENT, GBT_PART_SILENT };
     while ((w = word(&p))) {
         if (!strcmp(w, "free")) is_free = 1;
         else if (!strcmp(w, "bars")) { if (number(word(&p), 1, MAX_BARS, &bars)) return fail(rd, line, "bars goes from 1 to %d", MAX_BARS); }
@@ -530,26 +487,26 @@ static int read_section(Reader *rd, Block *b, char *p) {
             int ch = word_index(label, CH_WORD, GBT_CHANNELS);
             instr = GBT_NONE; xnote = 0;
             if (ch < 0) {
-                char name[40];
-                snprintf(name, sizeof name, "%s", label);
-                char *at = strchr(name, '@'), *dot;
+                char iname[40];
+                snprintf(iname, sizeof iname, "%s", label);
+                char *at = strchr(iname, '@'), *dot;
                 if (at) *at++ = 0;
-                if ((dot = strchr(name, '.'))) *dot++ = 0;
-                instr = find_instr(rd, name);
-                if (instr < 0) { ret = fail(rd, ln, "there is no instrument called %s", name); goto done; }
+                if ((dot = strchr(iname, '.'))) *dot++ = 0;
+                instr = find_instr(rd, iname);
+                if (instr < 0) { ret = fail(rd, ln, "there is no instrument called %s", iname); goto done; }
                 ch = s->instr_home[instr] - 1;
                 if (at && (ch = word_index(at, CH_WORD, GBT_CHANNELS)) < 0) { ret = fail(rd, ln, "there is no channel called %s", at); goto done; }
                 xnote = s->instr_note[instr];
                 if (dot) {
                     int kit = s->instr[instr].kit, slot = kit < GBT_NUM_KITS ? slot_named(&s->kits[kit], dot) : -1;
-                    if (slot < 0) { ret = fail(rd, ln, "%s has no sample called %s", name, dot); goto done; }
+                    if (slot < 0) { ret = fail(rd, ln, "%s has no sample called %s", iname, dot); goto done; }
                     xnote = GBT_KIT_NOTE(slot);
                 }
             } else {
                 char *q = p, r[16];
                 if (take(&q, r, sizeof r) == 1 && !strcmp(r, "restart") && take(&q, r, sizeof r) == 0) {
-                    if (sec->has[ch]) { ret = fail(rd, ln, "%s plays in this section, so it can't restart", label); goto done; }
-                    sec->has[ch] = CH_RESTART;
+                    if (has[ch]) { ret = fail(rd, ln, "%s plays in this section, so it can't restart", label); goto done; }
+                    has[ch] = GBT_PART_RESTART;
                     pt = NULL;
                     continue;
                 }
@@ -566,17 +523,17 @@ static int read_section(Reader *rd, Block *b, char *p) {
     for (int k = 0; k < nparts; k++) {
         pt = &parts[k];
         if (!pt->n || pt->n % STEPS) { ret = fail(rd, pt->line, "%s: bar %d has %d steps, not %d", pt->label, pt->n / STEPS + 1, pt->n % STEPS, STEPS); goto done; }
-        if (sec->has[pt->ch] == CH_RESTART) { ret = fail(rd, pt->line, "%s: its channel restarts, so it can't play here", pt->label); goto done; }
-        sec->has[pt->ch] = CH_PART;
+        if (has[pt->ch] == GBT_PART_RESTART) { ret = fail(rd, pt->line, "%s: its channel restarts, so it can't play here", pt->label); goto done; }
+        has[pt->ch] = GBT_PART_PLAY;
         if (pt->n / STEPS > longest) longest = pt->n / STEPS;
     }
-    if (bars && longest > bars) { ret = fail(rd, line, "%s has %d bars, not %d", sec->name, longest, bars); goto done; }
-    sec->bars = bars ? bars : longest ? longest : 1;
+    if (bars && longest > bars) { ret = fail(rd, line, "%s has %d bars, not %d", name, longest, bars); goto done; }
+    if (!bars) bars = longest ? longest : 1;
 
     rests(all, GBT_CHANNELS * MAX_STEPS);
     for (int k = 0; k < nparts; k++) {
         pt = &parts[k];
-        int n = pt->n / STEPS, total = is_free ? n : sec->bars;
+        int n = pt->n / STEPS, total = is_free ? n : bars;
         if (total % n) { ret = fail(rd, pt->line, "%s has %d bars, which don't repeat evenly in the section's %d", pt->label, n, total); goto done; }
         if (total > len[pt->ch]) len[pt->ch] = total;
         for (int i = 0; i < total * STEPS; i++) {
@@ -591,12 +548,14 @@ static int read_section(Reader *rd, Block *b, char *p) {
             *to = *st;
         }
     }
+    GbtSection *sec = gbt_arr_add(&rd->arr, name);
+    if (!sec) { ret = fail(rd, line, "out of memory"); goto done; }
+    sec->bars = bars;
     for (int ch = 0; ch < GBT_CHANNELS; ch++) {
-        if (sec->has[ch] != CH_PART) continue;
-        sec->chain[ch] = chain_for(rd, all + ch * MAX_STEPS, len[ch], ch, line);
-        if (sec->chain[ch] < 0) { ret = line; goto done; }
+        sec->part[ch] = has[ch];
+        sec->length[ch] = (uint8_t)(has[ch] == GBT_PART_PLAY ? len[ch] : bars);
+        memcpy(sec->step[ch], all + ch * MAX_STEPS, MAX_STEPS * sizeof *all);
     }
-    rd->nsec++;
 done:
     free(all);
     free(parts);
@@ -604,54 +563,18 @@ done:
 }
 
 /* ---- the song: which section on which row ---- */
-static int read_order(Reader *rd, int *order, char *p, int line) {
+static int read_order(Reader *rd, char *p, int line) {
     char *w;
     while ((w = word(&p))) {
         int at = -1;
-        if (strcmp(w, "-")) {
-            for (int i = 0; i < rd->nsec && at < 0; i++) if (!strcmp(rd->sec[i].name, w)) at = i;
-            if (at < 0) return fail(rd, line, "there is no section called %s", w);
-            rd->sec[at].listed = 1;
-        }
-        if (rd->row >= GBT_SONG_ROWS) return fail(rd, line, "the song is too long (%d sections at most)", GBT_SONG_ROWS);
-        order[rd->row++] = at;
+        if (strcmp(w, "-") && (at = find_section(rd, w)) < 0) return fail(rd, line, "there is no section called %s", w);
+        if (rd->arr.norder >= GBT_SONG_ROWS) return fail(rd, line, "the song is too long (%d sections at most)", GBT_SONG_ROWS);
+        rd->arr.order[rd->arr.norder++] = (int16_t)at;
     }
     return 0;
 }
 
-static int arrange(Reader *rd, int *order) {
-    GbtSong *s = rd->s;
-    for (int i = 0; i < rd->nsec; i++) {                      /* no song line: every section in turn; */
-        if (rd->sec[i].listed) continue;                      /* else those left out go after the end */
-        if (rd->saw_song && rd->row && order[rd->row - 1] >= 0 && rd->row < GBT_SONG_ROWS) order[rd->row++] = -1;
-        if (rd->row < GBT_SONG_ROWS) { order[rd->row++] = i; if (rd->saw_song && rd->row < GBT_SONG_ROWS) order[rd->row++] = -1; }
-        else if (!rd->saw_song) return fail(rd, 1, "the song is too long (%d sections at most)", GBT_SONG_ROWS);
-    }
-    GbtStep quiet[MAX_STEPS];
-    rests(quiet, MAX_STEPS);
-    for (int a = 0, b; a < rd->row; a = b + 1) {              /* blocks between empty rows loop by themselves */
-        int used[GBT_CHANNELS] = { 0 }, any = 0;
-        for (b = a; b < rd->row && order[b] >= 0; b++)
-            for (int ch = 0; ch < GBT_CHANNELS; ch++)
-                if (rd->sec[order[b]].has[ch]) used[ch] = any = 1;
-        for (int r = a; r < b; r++) {
-            const Section *sec = &rd->sec[order[r]];
-            snprintf(s->row_name[r], GBT_NAME_LEN, "%s", sec->name);
-            for (int ch = 0; ch < GBT_CHANNELS; ch++) {
-                int c = GBT_NONE;
-                if (sec->has[ch] == CH_PART) c = sec->chain[ch];
-                else if (sec->has[ch] == CH_ABSENT && (used[ch] || !any)) {     /* silent, but as long as the rest */
-                    c = chain_for(rd, quiet, sec->bars, ch, 1);
-                    if (c < 0) return 1;
-                }
-                s->song[r][ch] = (uint8_t)c;
-            }
-        }
-    }
-    return 0;
-}
-
-static int read_block(Reader *rd, Block *b, int pass, int *order) {
+static int read_block(Reader *rd, Block *b, int pass) {
     GbtSong *s = rd->s;
     char *p = b->head.text;
     int line = b->head.line, x;
@@ -703,8 +626,9 @@ static int read_block(Reader *rd, Block *b, int pass, int *order) {
     }
     if (IS("song") || IS("song:")) {
         rd->saw_song = 1;
-        int r = read_order(rd, order, rest, line);
-        for (int i = 0; i < b->nbody && !r; i++) r = read_order(rd, order, b->body[i].text, b->body[i].line);
+        rd->song_line = line;
+        int r = read_order(rd, rest, line);
+        for (int i = 0; i < b->nbody && !r; i++) r = read_order(rd, b->body[i].text, b->body[i].line);
         return r;
     }
     #undef IS
@@ -715,6 +639,7 @@ int s8_song_parse2(GbtSong *s, const char *src, const char *dir, char *err, int 
     Reader rd;
     memset(&rd, 0, sizeof rd);
     rd.s = s; rd.dir = dir; rd.err = err; rd.errlen = errlen;
+    gbt_arr_init(&rd.arr);
     if (err && errlen > 0) err[0] = 0;
     gbt_song_init(s);
     s->format = 2;
@@ -724,9 +649,7 @@ int s8_song_parse2(GbtSong *s, const char *src, const char *dir, char *err, int 
     char *buf = malloc(len + 1);
     Line *lines = malloc((size_t)nlines * sizeof *lines);
     Block *blocks = malloc((size_t)nlines * sizeof *blocks);
-    int *order = malloc(GBT_SONG_ROWS * sizeof *order);
-    rd.sec = malloc(MAX_SECS * sizeof *rd.sec);
-    if (!buf || !lines || !blocks || !order || !rd.sec) { ret = fail(&rd, 1, "out of memory"); goto done; }
+    if (!buf || !lines || !blocks) { ret = fail(&rd, 1, "out of memory"); goto done; }
     memcpy(buf, src, len + 1);
 
     char *p = buf;
@@ -746,11 +669,15 @@ int s8_song_parse2(GbtSong *s, const char *src, const char *dir, char *err, int 
         kept++;
     }
     for (int pass = 0; pass < 3 && !ret; pass++)              /* things can be used above where they are made */
-        for (int i = 0; i < nblocks && !ret; i++) ret = read_block(&rd, &blocks[i], pass, order);
-    if (!ret) ret = arrange(&rd, order);
+        for (int i = 0; i < nblocks && !ret; i++) ret = read_block(&rd, &blocks[i], pass);
+    if (!ret && !rd.saw_song)                                 /* no song line: every section in turn */
+        for (int i = 0; i < rd.arr.nsec && i < GBT_SONG_ROWS; i++) rd.arr.order[rd.arr.norder++] = (int16_t)i;
+    if (!ret) {
+        char msg[160];
+        if (gbt_arr_to_song(&rd.arr, s, msg, sizeof msg)) ret = fail(&rd, rd.saw_song ? rd.song_line : 1, "%s", msg);
+    }
 done:
-    free(rd.sec);
-    free(order);
+    gbt_arr_free(&rd.arr);
     free(blocks);
     free(lines);
     free(buf);
@@ -780,15 +707,12 @@ static void pad(Out *o, int n) { while (n-- > 0) out(o, " "); }
 
 typedef struct { int instr, slot; } Key;    /* instr GBT_NONE: the channel's own line; slot -1: none */
 typedef struct { char label[40]; int ch, bars, xnote; Key key; GbtStep st[MAX_STEPS]; } WLine;
-typedef struct { const GbtChain *chain; int restart; } Cell;
 
 typedef struct {
     const GbtSong *s;
     Out o;
     int used[GBT_NUM_INSTR], home[GBT_NUM_INSTR], xnote[GBT_NUM_INSTR];
     char name[GBT_NUM_INSTR][GBT_NAME_LEN];
-    char (*taken)[GBT_NAME_LEN]; int ntaken;                  /* section names */
-    uint8_t phrase_done[GBT_NUM_PHRASES], chain_done[GBT_NUM_CHAINS];
     WLine *lines; int nlines, cap;
 } Writer;
 
@@ -1057,35 +981,21 @@ static int slot_line(const GbtSong *s, int kit, int note) {
 }
 
 /* one channel's steps, sorted into lines by instrument */
-static void spread(Writer *w, int ch, const GbtChain *c, int keep_empty) {
+static void spread(Writer *w, int ch, const GbtStep *steps, int bars, int keep_empty) {
     const GbtSong *s = w->s;
-    int bars = chain_bars(c), kit = -1, before = w->nlines;   /* kit: -1 = not known yet */
+    int before = w->nlines;
     Key none = { GBT_NONE, -1 }, now = none;
-    for (int b = 0; b < bars; b++)
-        for (int i = 0; i < STEPS; i++) {
-            GbtStep st = s->phrases[c->phrase[b]].row[i];
-            if (st.instr >= GBT_NUM_INSTR) st.instr = GBT_NONE;
-            if (!st.cmd) st.param = 0;
-            if (!st.note && st.instr == GBT_NONE && !st.cmd) continue;
-            Key key = st.note || st.instr != GBT_NONE ? none : now;
-            if (st.instr != GBT_NONE) { key.instr = st.instr; kit = s->instr[st.instr].kit; }
-            if (st.note) {
-                int tr = ch == GBT_NOI ? 0 : c->transpose[b], n = st.note + tr;
-                if (ch == GBT_WAV && tr) {                    /* kits play as they are: is it one? */
-                    if (kit < 0) { w->o.bad = 1; return; }
-                    if (kit < GBT_NUM_KITS) n = st.note;
-                    else if (kit != GBT_NONE) { w->o.bad = 1; return; }
-                }
-                if (n > 127) n = 127;
-                if (n < 12) { w->o.bad = 1; return; }         /* below C0: can't be written */
-                st.note = (uint8_t)n;
-                if (ch == GBT_WAV && st.instr != GBT_NONE) key.slot = slot_line(s, s->instr[st.instr].kit, n);
-            }
-            WLine *l = line_for(w, ch, key, bars);
-            if (!l) return;
-            l->st[b * STEPS + i] = st;
-            now = key;
-        }
+    for (int i = 0; i < bars * STEPS; i++) {
+        GbtStep st = steps[i];
+        if (!st.note && st.instr == GBT_NONE && !st.cmd) continue;
+        Key key = st.note || st.instr != GBT_NONE ? none : now;
+        if (st.instr != GBT_NONE) key.instr = st.instr;
+        if (st.note && ch == GBT_WAV && st.instr != GBT_NONE) key.slot = slot_line(s, s->instr[st.instr].kit, st.note);
+        WLine *l = line_for(w, ch, key, bars);
+        if (!l) return;
+        l->st[i] = st;
+        now = key;
+    }
     if (w->nlines == before && keep_empty) line_for(w, ch, none, bars);
 }
 
@@ -1137,18 +1047,13 @@ static void write_part(Writer *w, const WLine *l, int label_w) {
     out(o, "\n");
 }
 
-static void write_section(Writer *w, const char *name, const Cell cell[GBT_CHANNELS]) {
+static void write_section(Writer *w, const GbtSection *sec) {
     Out *o = &w->o;
-    int bars = 0, is_free = 0, printed = 0, label_w = 0;
-    for (int ch = 0; ch < GBT_CHANNELS; ch++) {
-        if (!cell[ch].chain) continue;
-        int n = chain_bars(cell[ch].chain);
-        if (bars && n != bars) is_free = 1;
-        if (n > bars) bars = n;
-    }
+    int bars = sec->bars, is_free = 0, printed = 0, label_w = 0;
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) if (sec->part[ch] == GBT_PART_PLAY && sec->length[ch] != bars) is_free = 1;
     w->nlines = 0;
     for (int ch = 0; ch < GBT_CHANNELS; ch++)
-        if (cell[ch].chain) spread(w, ch, cell[ch].chain, chain_bars(cell[ch].chain) != bars);
+        if (sec->part[ch] == GBT_PART_PLAY) spread(w, ch, sec->step[ch], sec->length[ch], sec->length[ch] != bars);
     if (o->bad) return;
     for (int i = 0; i < w->nlines; i++) {
         WLine *l = &w->lines[i];
@@ -1159,145 +1064,32 @@ static void write_section(Writer *w, const char *name, const Cell cell[GBT_CHANN
         }
         if (l->bars > printed) printed = l->bars;
     }
-    out(o, "\nsection %s", name);
+    out(o, "\nsection %s", sec->name);
     if (is_free) out(o, " free");
     else if (printed < bars) out(o, " bars %d", bars);
     out(o, "\n");
     for (int i = 0; i < w->nlines; i++) write_part(w, &w->lines[i], label_w);
-    for (int ch = 0; ch < GBT_CHANNELS; ch++) if (cell[ch].restart) out(o, "  %s restart\n", CH_WORD[ch]);
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) if (sec->part[ch] == GBT_PART_RESTART) out(o, "  %s restart\n", CH_WORD[ch]);
 }
 
-static int name_taken(const Writer *w, const char *n) {
-    for (int i = 0; i < w->ntaken; i++) if (!strcmp(w->taken[i], n)) return 1;
-    for (int r = 0; r < GBT_SONG_ROWS; r++) if (!strcmp(w->s->row_name[r], n)) return 1;
-    return 0;
-}
-
-/* A, B ... Z, A2, B2 ... or spare1, spare2 ... */
-static void new_name(Writer *w, int spare, char *buf) {
-    for (int i = 0; ; i++) {
-        if (spare) snprintf(buf, GBT_NAME_LEN, "spare%d", i + 1);
-        else if (i < 26) snprintf(buf, GBT_NAME_LEN, "%c", 'A' + i);
-        else snprintf(buf, GBT_NAME_LEN, "%c%d", 'A' + i % 26, i / 26 + 1);
-        if (!name_taken(w, buf)) return;
-    }
-}
-
-static void mark(Writer *w, const GbtChain *c) {
-    for (int b = 0; b < chain_bars(c); b++) w->phrase_done[c->phrase[b]] = 1;
-    if (c >= w->s->chains && c < w->s->chains + GBT_NUM_CHAINS) w->chain_done[c - w->s->chains] = 1;
-}
-
-/* the channel a chain was probably meant for */
-static int guess_channel(const Writer *w, const GbtChain *c) {
-    for (int b = 0; b < chain_bars(c); b++)
-        for (int i = 0; i < STEPS; i++) {
-            int in = w->s->phrases[c->phrase[b]].row[i].instr;
-            if (in < GBT_NUM_INSTR) return w->home[in];
-        }
-    return GBT_PU1;
-}
-
-static void write_spare(Writer *w, const GbtChain *c) {
-    Cell cell[GBT_CHANNELS];
-    char name[GBT_NAME_LEN];
-    memset(cell, 0, sizeof cell);
-    cell[guess_channel(w, c)].chain = c;
-    if (w->ntaken >= MAX_SECS) { w->o.bad = 1; return; }
-    new_name(w, 1, name);
-    memcpy(w->taken[w->ntaken++], name, GBT_NAME_LEN);
-    write_section(w, name, cell);
-    mark(w, c);
-}
-
-static int row_empty(const GbtSong *s, int r) {
-    for (int c = 0; c < GBT_CHANNELS; c++) if (valid_chain(s, s->song[r][c])) return 0;
-    return 1;
-}
-
-static void write_sections(Writer *w) {
-    const GbtSong *s = w->s;
-    typedef struct { char name[GBT_NAME_LEN]; Cell cell[GBT_CHANNELS]; } Sec;
-    Sec *secs = calloc(GBT_SONG_ROWS, sizeof *secs);
-    int row_sec[GBT_SONG_ROWS], nsecs = 0, last = -1;
-    if (!secs) { w->o.bad = 1; return; }
-    for (int r = 0; r < GBT_SONG_ROWS; r++) {
-        Cell cell[GBT_CHANNELS];
-        memset(cell, 0, sizeof cell);
-        row_sec[r] = -1;
-        if (row_empty(s, r)) continue;
-        last = r;
-        for (int ch = 0; ch < GBT_CHANNELS; ch++) cell[ch].chain = valid_chain(s, s->song[r][ch]);
-        /* a channel with nothing here goes back to the start of its block. That
-           matters if it plays elsewhere between the nearest empty rows */
-        for (int ch = 0; ch < GBT_CHANNELS; ch++)
-            for (int dir = -1; dir <= 1 && !cell[ch].chain && !cell[ch].restart; dir += 2)
-                for (int q = r + dir; q >= 0 && q < GBT_SONG_ROWS && !row_empty(s, q); q += dir)
-                    if (valid_chain(s, s->song[q][ch])) { cell[ch].restart = 1; break; }
-        const char *want = good_name(s->row_name[r]) ? s->row_name[r] : "";
-        int at = -1, clash = 0;
-        for (int i = 0; i < nsecs && at < 0; i++) {
-            int same = 1;
-            for (int ch = 0; ch < GBT_CHANNELS; ch++)
-                if (secs[i].cell[ch].chain != cell[ch].chain || secs[i].cell[ch].restart != cell[ch].restart) same = 0;
-            if (same && (!*want || !strcmp(want, secs[i].name))) at = i;
-            else if (*want && !strcmp(want, secs[i].name)) clash = 1;
-        }
-        if (at < 0) {
-            at = nsecs++;
-            memcpy(secs[at].cell, cell, sizeof cell);
-            if (*want && !clash) snprintf(secs[at].name, GBT_NAME_LEN, "%s", want);
-            else new_name(w, 0, secs[at].name);
-            memcpy(w->taken[w->ntaken++], secs[at].name, GBT_NAME_LEN);
-        }
-        row_sec[r] = at;
-    }
-    for (int i = 0; i < nsecs; i++) {
-        write_section(w, secs[i].name, secs[i].cell);
-        for (int ch = 0; ch < GBT_CHANNELS; ch++) if (secs[i].cell[ch].chain) mark(w, secs[i].cell[ch].chain);
-    }
-
-    /* work the song doesn't play: chains, then loose phrases */
-    int listed = w->ntaken;
-    for (int c = 0; c < GBT_NUM_CHAINS; c++) if (!w->chain_done[c] && valid_chain(s, c)) write_spare(w, &s->chains[c]);
-    GbtChain loose;
-    GbtStep empty[STEPS];
-    int n = 0, channel = 0;
-    rests(empty, STEPS);
-    memset(&loose, 0, sizeof loose);
-    memset(loose.phrase, GBT_NONE, sizeof loose.phrase);
-    for (int p = 0; p <= GBT_NUM_PHRASES; p++) {
-        int ch = 0;
-        if (p < GBT_NUM_PHRASES) {
-            GbtChain one = loose;
-            if (w->phrase_done[p] || !memcmp(s->phrases[p].row, empty, sizeof empty)) continue;
-            memset(one.phrase, GBT_NONE, sizeof one.phrase);
-            one.phrase[0] = (uint8_t)p;
-            ch = guess_channel(w, &one);
-        }
-        if (n && (p == GBT_NUM_PHRASES || n == GBT_ROWS || ch != channel)) {
-            write_spare(w, &loose);
-            memset(loose.phrase, GBT_NONE, sizeof loose.phrase);
-            n = 0;
-        }
-        if (p < GBT_NUM_PHRASES) { loose.phrase[n++] = (uint8_t)p; channel = ch; }
-    }
-
-    if (last >= 0 || w->ntaken > listed) {
-        out(&w->o, "\nsong");
-        if (last < 0) out(&w->o, " -");
-        for (int r = 0; r <= last; r++) out(&w->o, "%s%s", r && r % 8 == 0 ? "\n  " : " ", row_sec[r] < 0 ? "-" : secs[row_sec[r]].name);
-        out(&w->o, "\n");
-    }
-    free(secs);
+static void write_sections(Writer *w, const GbtArrangement *a) {
+    for (int i = 0; i < a->nsec; i++) write_section(w, &a->sec[i]);
+    int n = a->norder;
+    while (n && a->order[n - 1] < 0) n--;
+    if (!n) return;
+    out(&w->o, "\nsong");
+    for (int r = 0; r < n; r++) out(&w->o, "%s%s", r && r % 8 == 0 ? "\n  " : " ", a->order[r] < 0 ? "-" : a->sec[a->order[r]].name);
+    out(&w->o, "\n");
 }
 
 char *s8_song_text2(const GbtSong *s, const char *dir) {
     Writer *w = calloc(1, sizeof *w);
     GbtSong *def = malloc(sizeof *def), *tmp = malloc(sizeof *tmp);
+    GbtArrangement arr;
     char *text = NULL;
-    if (w) { w->s = s; w->taken = calloc(MAX_SECS + GBT_SONG_ROWS, sizeof *w->taken); }
-    if (w && def && tmp && w->taken) {
+    gbt_arr_init(&arr);
+    if (w) w->s = s;
+    if (w && def && tmp && !gbt_arr_from_song(&arr, s)) {
         gbt_song_init(def);
         *tmp = *def;
         if (survey(w, def)) w->o.bad = 1;
@@ -1306,11 +1098,12 @@ char *s8_song_text2(const GbtSong *s, const char *dir) {
         write_waves(w, tmp);
         write_tables(w, def);
         write_kits(w, tmp, dir);
-        write_sections(w);
+        write_sections(w, &arr);
         /* does it load? A song can be too big once its parts are written out */
         if (!w->o.bad && !s8_song_parse2(tmp, w->o.p, dir, NULL, 0)) { text = w->o.p; w->o.p = NULL; }
     }
-    if (w) { free(w->o.p); free(w->lines); free(w->taken); }
+    if (w) { free(w->o.p); free(w->lines); }
+    gbt_arr_free(&arr);
     free(w);
     free(def);
     free(tmp);

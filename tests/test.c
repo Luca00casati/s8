@@ -981,6 +981,61 @@ static void random_song(GbtSong *s, uint32_t *seed) {
     #undef R
 }
 
+/* songs as sections (gbtarr.c), what the studio edits */
+static void test_arrangement(void) {
+    static GbtSong s, back;
+    GbtArrangement a, b;
+    char err[160];
+    uint32_t seed = 4242;
+    int fine = 0, known = 0;
+    gbt_arr_init(&a);
+    gbt_arr_init(&b);
+    for (int k = 0; k < 200; k++) {               /* there and back: the same sound */
+        random_song(&s, &seed);
+        if (gbt_arr_from_song(&a, &s)) continue;  /* a note it can't know: refused */
+        known++;
+        back = s;
+        if (gbt_arr_to_song(&a, &back, err, sizeof err)) { CHECK(0, "song %d: %s", k, err); continue; }
+        if (!sounds_same(&s, &back)) { CHECK(0, "song %d doesn't sound the same as sections", k); continue; }
+        if (gbt_arr_from_song(&b, &back) || b.nsec != a.nsec || b.norder != a.norder) { CHECK(0, "song %d: sections differ the second time", k); continue; }
+        fine++;
+    }
+    CHECK(known > 150, "only %d of 200 songs as sections", known);
+    CHECK(fine == known, "%d of %d songs as sections", fine, known);
+
+    /* edits: two sections, the same bars once, a silent channel, an end */
+    gbt_song_init(&s);
+    gbt_arr_init(&a);
+    GbtSection *v = gbt_arr_add(&a, "verse"), *c;
+    CHECK(v != NULL, "a section");
+    v->bars = 2;
+    for (int ch = 0; ch < GBT_CHANNELS; ch++) v->length[ch] = 2;
+    v->part[GBT_PU1] = GBT_PART_PLAY;
+    for (int i = 0; i < 32; i += 4) { GbtStep n = { (uint8_t)(60 + i / 4), 0, 0, 0 }; v->step[GBT_PU1][i] = n; }
+    c = gbt_arr_add(&a, "chorus");
+    v = &a.sec[0];
+    *c = *v;
+    snprintf(c->name, sizeof c->name, "chorus");
+    for (int i = 0; i < 32; i++) if (c->step[GBT_PU1][i].note) c->step[GBT_PU1][i].note += 5;   /* the verse, a fourth up */
+    c->part[GBT_NOI] = GBT_PART_PLAY;
+    for (int i = 0; i < 32; i += 8) { GbtStep n = { 40, 1, 0, 0 }; c->step[GBT_NOI][i] = n; }
+    int16_t order[] = { 0, 1, 0, 1, -1 };
+    memcpy(a.order, order, sizeof order);
+    a.norder = 5;
+    CHECK(gbt_arr_to_song(&a, &s, err, sizeof err) == 0, "to song: %s", err);
+    CHECK(s.chains[s.song[1][GBT_PU1]].transpose[0] == 5 && s.chains[s.song[1][GBT_PU1]].phrase[0] == s.chains[s.song[0][GBT_PU1]].phrase[0],
+          "the chorus plays the verse's bars, transposed");
+    CHECK(s.song[0][GBT_NOI] != GBT_NONE && s.phrases[s.chains[s.song[0][GBT_NOI]].phrase[0]].row[0].note == 0, "silent noise in the verse");
+    CHECK(s.song[2][GBT_PU1] == s.song[0][GBT_PU1] && s.song[4][GBT_PU1] == GBT_NONE, "the order");
+    CHECK(!strcmp(s.row_name[1], "chorus"), "row names");
+    CHECK(gbt_arr_from_song(&b, &s) == 0 && b.nsec == 2 && b.norder == 4 && !strcmp(b.sec[1].name, "chorus")
+          && !memcmp(b.sec[1].step[GBT_PU1], c->step[GBT_PU1], 32 * sizeof(GbtStep)), "and back");
+    gbt_arr_remove(&a, 0);                            /* no verse: chorus, chorus */
+    CHECK(a.nsec == 1 && a.norder == 2 && a.order[0] == 0 && a.order[1] == 0, "removing a section: %d places", a.norder);
+    gbt_arr_free(&a);
+    gbt_arr_free(&b);
+}
+
 static void test_format2(void) {
     static GbtSong a, b;
     char err[160];
@@ -1539,7 +1594,7 @@ int main(int argc, char **argv) {
     if (!write_golden) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_kit_switch(); test_wav_loader();
-        test_random_z(); test_live(); test_song_format(); test_format2(); test_solo(); test_kit_edit(); test_stems();
+        test_random_z(); test_live(); test_song_format(); test_format2(); test_arrangement(); test_solo(); test_kit_edit(); test_stems();
         test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example(); test_cartridges(); test_video(); test_color(); test_saves(); test_states(); test_rip();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();

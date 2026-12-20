@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: SDL2, for ./gb
+      - name: SDL2, for the programs with a window or sound
         run: |
           sudo apt-get update
           sudo apt-get install -y libsdl2-dev
@@ -24,7 +24,7 @@ jobs:
       - name: Bootstrap nob
         run: cc -o nob nob.c
 
-      - name: Build (libs8.a, song, play, editor, gbs, gb)
+      - name: Build (libs8.a, song, studio, play, editor, gbs, gb)
         run: ./nob
 
       - name: Unit, accuracy and C++ tests
@@ -72,7 +72,7 @@ jobs:
       - name: Bootstrap nob
         run: gcc -o nob nob.c
 
-      - name: Build (song, play, editor, gbs, gb as .exe)
+      - name: Build (song, studio, play, editor, gbs, gb as .exe)
         run: ./nob
 
       - name: Unit, accuracy and C++ tests

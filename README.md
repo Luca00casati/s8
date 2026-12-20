@@ -14,7 +14,9 @@ emulator, in plain C99.
   named instruments, sections, and parts written as lines of steps
   ([`docs/FORMAT.md`](docs/FORMAT.md)). `./song --convert old.s8 new.s8`
   rewrites a song of the first version, and checks it sounds the same.
-- **`editor`**: a terminal tracker editor: edit while the song plays.
+- **`studio`**: write songs in a window: sections, a piano roll, a drum grid,
+  instruments with sliders (SDL2).
+- **`editor`**: a terminal tracker editor, for every detail of a song: edit while it plays.
 - **`play`**: a minimal real-time player with keyboard jamming. `./play sound.wav`
   plays a `.wav`, such as one from `./song`.
 - **`gbcpu` / `gbsys`**: the whole Game Boy and Game Boy Color: CPU (SM83,
@@ -34,7 +36,7 @@ so all you need is a C compiler.
 
 ```sh
 cc -o nob nob.c   # once; nob rebuilds itself when nob.c changes
-./nob             # builds libs8.a, ./editor, ./song, ./play, ./gbs and (with SDL2) ./gb
+./nob             # builds libs8.a, ./song and (with SDL2) ./studio, ./gb, ./editor, ./play, ./gbs
 ./nob test        # all tests
 ./nob fetch-roms  # download the test ROMs into tests/roms (curl)
 ./nob romtest     # run them on the emulated CPU
@@ -42,10 +44,10 @@ cc -o nob nob.c   # once; nob rebuilds itself when nob.c changes
 ```
 
 Builds are incremental and compile in parallel; `CC` and `CXX` are honoured.
-The library itself (`gbapu.c gbtrack.c gbtsong.c midi.c`) has no
-dependencies, not even libm. `editor` and `play` link miniaudio (vendored in `third_party/`), which
-needs `-lpthread -lm -ldl`. Only `gb` needs SDL2 (`apt install libsdl2-dev`,
-`brew install sdl2`); without it, everything else is still built.
+The library itself (`gbapu.c gbtrack.c gbtsong.c gbtsong2.c gbtarr.c midi.c`) has no
+dependencies, not even libm. The programs with a window or sound (`studio`, `gb`, `play`,
+`editor`, `gbs`) need SDL2 (`apt install libsdl2-dev`, `brew install sdl2`, on Windows
+`nob fetch-sdl2`); without it, `song` and the tests are still built.
 
 ### Downloads
 
@@ -80,7 +82,7 @@ installer; it uses Visual Studio's headers and libraries): the same, but begin w
 `clang -o nob.exe nob.c`. `nob` uses the compiler it was built with;
 `set CC=clang` or `set CC=cl` changes that (run `nob clean` in between).
 
-`nob fetch-sdl2` downloads SDL2, for `gb.exe`, into `third_party/` and puts `SDL2.dll` here;
+`nob fetch-sdl2` downloads SDL2 (for `studio`, `gb` and the programs with sound) into `third_party/` and puts `SDL2.dll` here;
 without it, the other programs are still built.
 
 **MinGW-w64** (for example
@@ -88,7 +90,7 @@ without it, the other programs are still built.
 
 ```sh
 gcc -o nob nob.c
-CC=gcc CXX=g++ ./nob        # song.exe, play.exe, editor.exe, gbs.exe
+CC=gcc CXX=g++ ./nob        # song.exe, and with SDL2 studio.exe, gb.exe, play.exe, editor.exe, gbs.exe
 CC=gcc CXX=g++ ./nob test
 ```
 
@@ -108,6 +110,31 @@ export CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ AR=x86_64-w64-mingw3
 
 Output is bit-identical on every platform: the tests' golden hashes, `.wav`
 renders and exported ROMs match Linux byte for byte.
+
+## Studio (`./studio`)
+
+```sh
+./studio mysong.s8     # open a song (or drop a .s8 file on the window)
+./studio               # a new song
+```
+
+A song is a few **sections** (a verse, a chorus...) and the order they play
+in, along the top: click a section there or in the list on the left, `+ add`
+puts it in the song again. Each section has up to 16 bars on each of the four
+channels; pick the channel with the tabs (or `1`-`4`). On the pulse and wave
+channels, notes go on a piano roll: a left click puts one in with the
+instrument chosen on the right, dragging to the right says how long it lasts,
+a right click takes it away. The noise channel is a drum grid: a row for each
+of its instruments. The same bars in two sections, or the same a few notes
+higher, are stored once.
+
+The right side sets the chosen instrument: volume, fade (or swell), duty,
+pitch for drums, the wave's shape, pan. `space` plays the song from the place
+chosen along the top, `enter` loops the section, `z s x d c v...` try the
+instrument; `ctrl+z` / `ctrl+y` undo and redo, `ctrl+s` saves (format 2,
+[`docs/FORMAT.md`](docs/FORMAT.md)). Tables, grooves, effects and kits made in
+the editor or by hand stay as they are; songs that don't fit sections (made
+in the editor with chains in unusual places) open in `./editor`.
 
 ## Tracker editor (`./editor`)
 
@@ -591,5 +618,4 @@ change to the sound, run `./nob golden` to re-record the checksum.
 
 ## License
 
-Public domain ([Unlicense](LICENSE)). `third_party/miniaudio.h` is by
-David Reid, public domain or MIT-0.
+Public domain ([Unlicense](LICENSE)).

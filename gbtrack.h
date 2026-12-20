@@ -231,6 +231,43 @@ int  gbt_song_save(const GbtSong *s, const char *path);   /* 0 or -1     */
 int  gbt_song_parse(GbtSong *s, const char *text, char *err, int errlen);
 int  gbt_song_load(GbtSong *s, const char *path, char *err, int errlen);
 
+/* ---------------- arrangement (gbtarr.c) ----------------
+ * The song as sections, as song files of format 2 and the studio see it:
+ * a section is up to 16 bars of steps on each channel, and the order lists
+ * the sections the song plays. gbt_arr_to_song() makes the chains and
+ * phrases that play it; gbt_arr_from_song() goes the other way. */
+enum { GBT_PART_SILENT, GBT_PART_PLAY, GBT_PART_RESTART };
+#define GBT_SECTION_STEPS (GBT_ROWS * GBT_ROWS)  /* 16 bars of 16 steps */
+typedef struct {
+    char    name[GBT_NAME_LEN];
+    int     bars;                              /* 1-16 */
+    uint8_t part[GBT_CHANNELS];                /* GBT_PART_*: silent = rests as long as the section */
+    uint8_t length[GBT_CHANNELS];              /* bars the part lasts: `bars`, unless parts differ */
+    GbtStep step[GBT_CHANNELS][GBT_SECTION_STEPS];   /* notes as they sound (no transposing) */
+} GbtSection;
+typedef struct {
+    GbtSection *sec;                           /* nsec of them (cap allocated) */
+    int     nsec, cap;
+    int16_t order[GBT_SONG_ROWS];              /* a section, or -1: the end of a block (the */
+    int     norder;                            /* song loops before it) */
+} GbtArrangement;
+
+void gbt_arr_init(GbtArrangement *a);          /* empty */
+void gbt_arr_free(GbtArrangement *a);
+int  gbt_arr_copy(GbtArrangement *to, const GbtArrangement *from);   /* 0 or -1 */
+/* a new section at the end: silent, one bar. NULL if out of memory */
+GbtSection *gbt_arr_add(GbtArrangement *a, const char *name);
+void gbt_arr_remove(GbtArrangement *a, int section);   /* and its places in the order */
+/* The song's rows as sections; chains and phrases the song doesn't play
+ * become sections after the end. Section names come from s->row_name, or
+ * are made up. Returns 0, or -1 if a note can't be known (a transposed wave
+ * note that may be a drum sample) or memory runs out. */
+int  gbt_arr_from_song(GbtArrangement *a, const GbtSong *s);
+/* Replace the song's rows, chains and phrases (everything else stays).
+ * Sections the order leaves out go after its end. Returns 0, or -1 with a
+ * message in err (more than 255 different bars or 128 different parts). */
+int  gbt_arr_to_song(const GbtArrangement *a, GbtSong *s, char *err, int errlen);
+
 /* ---------------- playback ---------------- */
 typedef struct {
     int active, song_row, chain_row, phrase_row, hop, loops;

@@ -1,4 +1,4 @@
-/* play.c - real-time playback through miniaudio, with a small keyboard
+/* play.c - real-time playback (SDL2's audio), with a small keyboard
  * interface for muting channels, live mode and jamming over the song.
  * (For editing songs, use the tracker: ./editor)
  *

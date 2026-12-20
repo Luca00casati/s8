@@ -36,6 +36,8 @@
  * Tracks and entries are numbered from 1, like most players.
  */
 #define _DEFAULT_SOURCE
+#define SDL_MAIN_HANDLED
+#include <SDL.h>
 #include "gbsys.h"
 #include "gbrip.h"
 #include "gbtrack.h"                            /* gbt_write_wav */
@@ -65,14 +67,6 @@
 #include <direct.h>                             /* mkdir */
 #endif
 #endif
-
-#define MA_NO_DECODING
-#define MA_NO_ENCODING
-#define MA_NO_GENERATION
-#define MA_NO_RESOURCE_MANAGER
-#define MA_NO_NODE_GRAPH
-#define MA_NO_ENGINE
-#include "third_party/miniaudio.h"
 
 #define RATE 44100
 #define MAX_ENTRIES 512
@@ -318,16 +312,17 @@ static void render(int16_t *out, int frames) {
     atomic_store(&pos_pub, pos);
 }
 
-static void audio_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
-    (void)dev; (void)in;
+static void audio_cb(void *user, Uint8 *out, int bytes) {
+    int frames = bytes / 4;
+    (void)user;
     if (atomic_load(&finished) || atomic_load(&paused)) {   /* silence; time stands still */
         memset(out, 0, (size_t)frames * 4);
         return;
     }
-    render((int16_t *)out, (int)frames);
+    render((int16_t *)out, frames);
 }
 
-/* Jump to `target` frames into the current entry (with the device stopped):
+/* Jump to `target` frames into the current entry (with the device locked):
    going back restarts the entry, then everything up to the target is
    rendered silently (the emulator has no other way to get there). */
 static void seek_to(int i, long long target, int seconds) {
@@ -660,16 +655,16 @@ play:
         return r ? 1 : 0;
     }
 
-    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
-    cfg.playback.format = ma_format_s16;
-    cfg.playback.channels = 2;
-    cfg.sampleRate = RATE;
-    cfg.dataCallback = audio_cb;
-    ma_device dev;
-    if (ma_device_init(NULL, &cfg, &dev) != MA_SUCCESS || ma_device_start(&dev) != MA_SUCCESS) {
-        fprintf(stderr, "could not open an audio device\n");
+    SDL_SetMainReady();
+    SDL_AudioSpec want;
+    SDL_zero(want);
+    want.freq = RATE; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 2048; want.callback = audio_cb;
+    SDL_AudioDeviceID dev = SDL_InitSubSystem(SDL_INIT_AUDIO) ? 0 : SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
+    if (!dev) {
+        fprintf(stderr, "could not open an audio device (%s)\n", SDL_GetError());
         return 1;
     }
+    SDL_PauseAudioDevice(dev, 0);
     int live = term_is_tty();
     if (live) term_keys_raw();                   /* restored at exit, also on Ctrl-C */
     int cur = start, quit = 0;
@@ -683,31 +678,32 @@ play:
         else if (c == 'l') repeat_one = !repeat_one;
         else if (c == 's') shuffle = !shuffle;
         else if (c == 'R' || c == 'L') {               /* seek 10 s */
-            ma_device_stop(&dev);
+            SDL_LockAudioDevice(dev);                  /* the audio thread waits meanwhile */
             seek_to(cur, pos + (c == 'R' ? 10 : -10) * (long long)RATE, seconds);
-            ma_device_start(&dev);
+            SDL_UnlockAudioDevice(dev);
         }
         else if (ended && repeat_one) next = -2;      /* restart the same entry */
         else if (c == 'n' || ended) next = shuffle && n_entries > 1 ? (cur + 1 + rand() % (n_entries - 1)) % n_entries : cur + 1;
         else if (c == 'p') next = cur - 1;
         if (next == -2) {
-            ma_device_stop(&dev);
+            SDL_LockAudioDevice(dev);
             load_entry(cur, seconds);
-            ma_device_start(&dev);
+            SDL_UnlockAudioDevice(dev);
             next = cur;
         }
         if (next >= n_entries) { if (ended) quit = 1; next = n_entries - 1; }
         if (next < 0) next = 0;
         if (!quit && next != cur) {
-            ma_device_stop(&dev);                  /* the audio thread is idle after this */
+            SDL_LockAudioDevice(dev);              /* the audio thread waits meanwhile */
             if (load_entry(next, seconds) == 0) cur = next;
             else load_entry(cur, seconds);
-            ma_device_start(&dev);
+            SDL_UnlockAudioDevice(dev);
             if (!live) show(cur, 0);
         }
         if (live && !quit) show(cur, 1);
     }
-    ma_device_uninit(&dev);
+    SDL_CloseAudioDevice(dev);
+    SDL_Quit();
     gb_sys_free(&sys);
     return 0;
 }

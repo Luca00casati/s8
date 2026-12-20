@@ -5,6 +5,7 @@
 *.songs
 /play
 /editor
+/studio
 tests/run_tests
 tests/run_accuracy
 tests/cxx_check
@@ -14,6 +15,7 @@ tests/cxx_check
 *.wav
 /nob
 /nob.old
+/nob.exe.old
 tests/romtest
 tests/roms/
 /gbs

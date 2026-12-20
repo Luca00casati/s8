@@ -28,8 +28,8 @@ class Editor:
     def __init__(self, *args, cols=100, rows=30):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            # silent: no PulseAudio, so miniaudio ends at its null device
-            os.environ.update(TERM="xterm", PULSE_SERVER="unix:/nonexistent")
+            # silent: SDL's dummy audio device
+            os.environ.update(TERM="xterm", SDL_AUDIODRIVER="dummy")
             os.execv(EDITOR, [EDITOR, *args])
         self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         self.buf, self.raw, self.alive = "", "", True
