@@ -136,10 +136,11 @@ chosen ones an effect: chord, vibrato, slide, bend, retrigger, cut, delay
 and the rest, each with its values named.
 
 The right side sets the chosen instrument: volume, fade (or swell), duty,
-pitch for drums, the wave's shape or a drum kit, a table, pan. The other
-pages edit **tables** (a volume, a transpose and effects a tick or a step at
-a time), **grooves** (how long each step lasts: swing) and **kits** (drum
-samples for the wave channel: the built-in ones, a `.wav`, or words to say).
+pitch for drums, the wave's shape, a synth or a drum kit, a table, pan. The
+other pages edit **tables** (a volume, a transpose and effects a tick or a
+step at a time), **grooves** (how long each step lasts: swing), **synths**
+(waves that change while a note plays, below) and **kits** (drum samples for
+the wave channel: the built-in ones, a `.wav`, or words to say).
 
 `space` plays the song from the place chosen along the top, `enter` loops
 the section, `z s x d c v...` try the instrument; `ctrl+z` / `ctrl+y` undo
@@ -183,11 +184,12 @@ since one channel alone is only a quarter of the Game Boy's mix.
 
 ## Wave synth
 
-`synth` lines in a `.s8` file make wave-channel sounds that move, like
-LSDJ's synth: synth `n` renders 16 waves, `n0` to `nF`, morphing from the
-start values to the end values. An instrument plays them with `synth n`
-([`docs/FORMAT.md`](docs/FORMAT.md)); the studio plays them, and they are
-changed in the file.
+Synths make wave-channel sounds that move, like LSDJ's synth: synth `n`
+renders 16 waves, `n0` to `nF`, morphing from the start values to the end
+values. In the studio, the Synths page sets them and shows the 16 waves; a
+wave instrument plays one with `a synth`, at a speed (ticks a wave), once,
+looping or back and forth. In a `.s8` file they are `synth` lines, and
+instruments play them with `synth n` ([`docs/FORMAT.md`](docs/FORMAT.md)).
 
 - **shape**: sine, triangle, saw, square;
 - **filter**: lowpass, highpass, bandpass or off, with **resonance** 0-F;

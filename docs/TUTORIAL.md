@@ -79,10 +79,12 @@ C4 on 5, C3 on 9, 11 and 13, C4 on 15), then the same on A2, F2 and G2.
 On the right, the wave's shape: `sine`, `tri`, `saw` or `square`, with a
 picture of the 32 samples it plays. A saw sounds like a classic synth bass.
 
-The example's bass moves: a **wave synth** (`synth 1` in the file) makes 16
-waves, a saw through a filter that closes, and `bass` plays them in turn.
-Synths are written in the file ([`FORMAT.md`](FORMAT.md)); the studio plays
-them.
+The example's bass moves: it plays a **wave synth**. On the right, click
+`a synth`: `Synth 1`, `Speed` 2 (ticks a wave), `pingpong`. Then `edit`
+opens the `Synths` page: synth 1 makes 16 waves, shown along the top, from
+the start values to the end values. The example's is a `saw` through a
+`lowpass` filter that closes (**Cutoff** 208 at the start, 48 at the end),
+with **resonance** 7. Let go of a slider to hear it, or click `try it`.
 
 ## 7. Drums
 

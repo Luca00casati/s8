@@ -21,7 +21,8 @@
  *        ctrl+z undo, ctrl+y redo, ctrl+o open, ctrl+s save,
  *        ctrl+shift+s save as, ctrl+n new song
  * Pages: notes, tables (run by instruments or the A effect), grooves (the
- * timing of steps), kits (drum samples played on the wave channel).
+ * timing of steps), synths (waves that change as a note plays), kits (drum
+ * samples played on the wave channel).
  * Drop a .s8 file on the window to open it.
  */
 #define _DEFAULT_SOURCE
@@ -92,8 +93,8 @@ typedef struct { int at, off, eff; GbtStep st; } Unit;   /* a note, the off that
 static Unit nclip[GBT_SECTION_STEPS];             /* copied notes, from step 0 */
 static int nnclip;
 
-enum { PAGE_NOTES, PAGE_TABLES, PAGE_GROOVES, PAGE_KITS };
-static int page, cur_table, cur_groove, cur_kit, cur_slot, say_pitch = 110;
+enum { PAGE_NOTES, PAGE_TABLES, PAGE_GROOVES, PAGE_SYNTHS, PAGE_KITS, N_PAGES };
+static int page, cur_table, cur_groove, cur_synth = 1, cur_kit, cur_slot, say_pitch = 110;
 static int table_row = -1, table_col;
 static int hover_step = -1;                       /* the step under the mouse, or -1 */
 static SDL_Window *window;
@@ -1083,8 +1084,36 @@ static void instrument_panel(Rect r) {
             y += h + 6;
             ui_text(&ui, x, y, "notes from C3 play its samples", C_DIM);
             y += ui.ch + 8;
-        } else if (in->wave_frames > 1) { ui_text(&ui, x, y, "wave synth: change it in the file", C_DIM); y += ui.ch + 8; }
-        else {
+        } else {
+            int synth = in->wave_frames > 1;
+            ui_text(&ui, x, y + 5, "Plays", C_TEXT);
+            if (ui_button(&ui, rect(x + 70, y, 100, h), "a wave", !synth) && synth) { edit_begin(); in->wave_frames = 0; in->wave = 0; synth = 0; }
+            if (ui_button(&ui, rect(x + 174, y, 100, h), "a synth", synth) && !synth) {
+                edit_begin();
+                in->wave = (uint8_t)(cur_synth * GBT_SYNTH_FRAMES);
+                in->wave_frames = GBT_SYNTH_FRAMES;
+                if (in->wave_speed < 1) in->wave_speed = 1;
+                synth = 1;
+            }
+            y += h + 8;
+            if (synth) {
+                static const char *const LOOP[3] = { "once", "loop", "pingpong" };
+                int n = in->wave / GBT_SYNTH_FRAMES, speed = in->wave_speed;
+                if (ui_slider(&ui, 15, rect(x, y, w - 120, h), "Synth", &n, 0, GBT_NUM_SYNTHS - 1, NULL)) {
+                    edit_begin();
+                    in->wave = (uint8_t)(n * GBT_SYNTH_FRAMES);
+                    in->wave_frames = GBT_SYNTH_FRAMES;
+                }
+                if (ui_button(&ui, rect(x + w - 114, y, 114, h), "edit", 0)) { page = PAGE_SYNTHS; cur_synth = n; }
+                y += h + 6;
+                if (ui_slider(&ui, 16, rect(x, y, w, h), "Speed: ticks a wave", &speed, 1, 32, NULL)) { edit_begin(); in->wave_speed = (uint8_t)speed; }
+                y += h + 6;
+                for (int k = 0; k < 3; k++)
+                    if (ui_button(&ui, rect(x + k * (w / 3), y, w / 3 - 4, h), LOOP[k], in->wave_loop == k)) { edit_begin(); in->wave_loop = (uint8_t)k; }
+                y += h + 8;
+            }
+        }
+        if (in->kit >= GBT_NUM_KITS && in->wave_frames <= 1) {
             static const char *const SHAPE[4] = { "sine", "tri", "saw", "square" };
             static const int ID[4] = { GBT_WAVE_SINE, GBT_WAVE_TRIANGLE, GBT_WAVE_SAW, GBT_WAVE_SQUARE };
             int sw = (w - 12) / 4;
@@ -1147,7 +1176,7 @@ static void instrument_panel(Rect r) {
     y += h + 8;
 
     if (memcmp(&was, in, sizeof was) || song.instr_note[i] != note_was) edit_change();
-    if (ui.released && ui.active >= 10 && ui.active <= 14)   /* a slider let go: hear it */
+    if (ui.released && ui.active >= 10 && ui.active <= 16)   /* a slider let go: hear it */
         preview(home == GBT_NOI ? instr_note(i) : 12 * octave + 12, i);
 }
 
@@ -1530,6 +1559,112 @@ static int same_sample(const GbtKit *a, int sa, const GbtKit *b, int sb) {
     return 1;
 }
 
+/* a wave's 32 samples in a box */
+static void draw_wave(Rect b, const uint8_t wave[16], uint32_t color) {
+    ui_fill(&ui, b, C_PANEL);
+    for (int k = 0; k < 32; k++) {
+        int v = wave[k / 2] >> (k & 1 ? 0 : 4) & 15, x0 = b.x + k * b.w / 32, x1 = b.x + (k + 1) * b.w / 32;
+        int hgt = (v + 1) * (b.h - 2) / 16;
+        ui_fill(&ui, rect(x0, b.y + b.h - 1 - hgt, x1 - x0 > 1 ? x1 - x0 - (b.w >= 96) : 1, hgt), color);
+    }
+}
+
+/* new settings for synth n, and its 16 waves made again (one undo step
+ * while a slider is held) */
+static void synth_set(int n, const GbtSynth *now) {
+    edit_begin();
+    song.synths[n] = *now;
+    gbt_synth_render(&song, n);
+    edit_change();
+}
+
+static void synths_page(Rect r) {
+    int h = ui.ch + 6, x = r.x + 8, y = r.y + 6, n = cur_synth, w = r.w - 16;
+    ui_fill(&ui, r, C_BG);
+    if (ui_slider(&ui, 40, rect(x, y, 200, h), "Synth", &n, 0, GBT_NUM_SYNTHS - 1, NULL)) cur_synth = n;
+    GbtSynth *y0 = &song.synths[cur_synth], was = *y0;
+    char who[160] = "", clash[160] = "";
+    int player = GBT_NONE;
+    for (int i = 0; i < GBT_NUM_INSTR; i++) {
+        const GbtInstrument *in = &song.instr[i];
+        if (!song.instr_name[i][0] || in->kit < GBT_NUM_KITS) continue;
+        int first = cur_synth * GBT_SYNTH_FRAMES, plays = in->wave_frames > 1 && in->wave == first;
+        int inside = in->wave_frames <= 1 && in->wave >= first && in->wave < first + GBT_SYNTH_FRAMES;
+        char *to = plays ? who : inside ? clash : NULL;
+        if (!to || strlen(to) + GBT_NAME_LEN + 2 >= sizeof who) continue;
+        if (to[0]) strcat(to, ", ");
+        strcat(to, song.instr_name[i]);
+        if (plays && player == GBT_NONE) player = i;
+    }
+    ui_textf(&ui, x + 214, y + 3, C_DIM, who[0] ? "played by %s" : "%s", who[0] ? who : "no instrument plays it: choose it on a wave instrument");
+    y += h + 8;
+    if (clash[0]) { ui_textf(&ui, x, y, C_WARN, "Changing it changes the wave %s plays (waves %d-%d are this synth's)", clash, cur_synth * 16, cur_synth * 16 + 15); y += ui.ch + 6; }
+    ui_text(&ui, x, y, "16 waves, from the start values to the end; an instrument plays them in turn.", C_DIM);
+    y += ui.ch + 10;
+
+    /* the 16 waves, and the first and last bigger */
+    int tw = (w - 15 * 4) / 16;
+    for (int k = 0; k < GBT_SYNTH_FRAMES; k++)
+        draw_wave(rect(x + k * (tw + 4), y, tw, 40), song.waves[cur_synth * GBT_SYNTH_FRAMES + k], k == 0 || k == 15 ? C_ACCENT : 0x5a8fb5);
+    y += 48;
+
+    static const char *const SHAPE[4] = { "sine", "triangle", "saw", "square" };
+    static const char *const FILTER[4] = { "lowpass", "highpass", "bandpass", "no filter" };
+    static const char *const DIST[2] = { "clip", "fold" };
+    int bx = x;
+    ui_text(&ui, x, y + 3, "Shape", C_TEXT);
+    bx = x + 110;
+    for (int k = 0; k < 4; k++) { int bw_ = bw(SHAPE[k]); if (ui_button(&ui, rect(bx, y, bw_, h), SHAPE[k], y0->shape == k)) y0->shape = (uint8_t)k; bx += bw_ + 4; }
+    y += h + 6;
+    ui_text(&ui, x, y + 3, "Filter", C_TEXT);
+    bx = x + 110;
+    for (int k = 0; k < 4; k++) { int bw_ = bw(FILTER[k]); if (ui_button(&ui, rect(bx, y, bw_, h), FILTER[k], y0->filter == k)) y0->filter = (uint8_t)k; bx += bw_ + 4; }
+    int res = y0->resonance;
+    if (ui_slider(&ui, 41, rect(bx + 10, y, 220, h), "resonance", &res, 0, 15, NULL)) y0->resonance = (uint8_t)res;
+    y += h + 6;
+    ui_text(&ui, x, y + 3, "Drive", C_TEXT);
+    bx = x + 110;
+    for (int k = 0; k < 2; k++) { int bw_ = bw(DIST[k]); if (ui_button(&ui, rect(bx, y, bw_, h), DIST[k], y0->distortion == k)) y0->distortion = (uint8_t)k; bx += bw_ + 4; }
+    ui_text(&ui, bx + 10, y + 3, "when the volume goes past 128", C_DIM);
+    y += h + 12;
+
+    static const char *const NAME[4] = { "Volume", "Cutoff", "Phase", "Shift" };
+    static const char *const HELP[4] = { "loudness; past 128 it drives the wave", "the filter: 0 dark, 255 open",
+                                         "squeezes the wave into the start", "moves it up, wrapping round" };
+    uint8_t *start[4] = { &y0->volume, &y0->cutoff, &y0->phase, &y0->vshift };
+    uint8_t *end[4] = { &y0->volume_end, &y0->cutoff_end, &y0->phase_end, &y0->vshift_end };
+    int sw = (w - 110 - 8) / 2;
+    ui_text(&ui, x + 110, y, "start", C_DIM);
+    ui_text(&ui, x + 110 + sw + 8, y, "end", C_DIM);
+    y += ui.ch + 4;
+    for (int k = 0; k < 4; k++) {
+        int a = *start[k], b = *end[k];
+        ui_text(&ui, x, y + 3, NAME[k], C_TEXT);
+        if (ui_slider(&ui, 42 + 2 * k, rect(x + 110, y, sw, h), "", &a, 0, 255, NULL)) *start[k] = (uint8_t)a;
+        if (ui_slider(&ui, 43 + 2 * k, rect(x + 110 + sw + 8, y, sw, h), "", &b, 0, 255, NULL)) *end[k] = (uint8_t)b;
+        y += h + 2;
+        ui_text(&ui, x + 110, y, HELP[k], C_DIM);
+        y += ui.ch + 6;
+    }
+    y += 4;
+    if (ui_button(&ui, rect(x, y, bw("start = end"), h), "start = end", 0)) {
+        for (int k = 0; k < 4; k++) *end[k] = *start[k];
+    }
+    if (ui_button(&ui, rect(x + bw("start = end") + 6, y, bw("as new"), h), "as new", 0)) gbt_synth_default(y0);
+    int tx = x + bw("start = end") + bw("as new") + 20;
+    if (ui_button(&ui, rect(tx, y, bw("try it"), h), "try it", 0)) {
+        if (player == GBT_NONE) say("no instrument plays synth %d: choose it on a wave instrument", cur_synth);
+        else preview_on(GBT_WAV, 12 * octave + 12, player);
+    }
+
+    if (memcmp(&was, y0, sizeof was)) {
+        GbtSynth now = *y0;
+        *y0 = was;                                    /* the snapshot is from before */
+        synth_set(cur_synth, &now);
+    }
+    if (ui.released && ui.active >= 41 && ui.active <= 49 && player != GBT_NONE) preview_on(GBT_WAV, 12 * octave + 12, player);
+}
+
 static void kits_page(Rect r) {
     static GbtSong *drums;                           /* the built-in drums, to copy from */
     static const char *const DRUM[GBT_KIT_BUILTIN_COUNT] = { "kick", "snare", "hat", "open hat", "clap", "low tom", "high tom", "rim" };
@@ -1636,9 +1771,9 @@ static void kits_page(Rect r) {
 }
 
 static void page_tabs(int x, int y) {
-    static const char *const PAGE[4] = { "Notes", "Tables", "Grooves", "Kits" };
+    static const char *const PAGE[N_PAGES] = { "Notes", "Tables", "Grooves", "Synths", "Kits" };
     int h = ui.ch + 8;
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < N_PAGES; k++) {
         if (ui_button(&ui, rect(x, y, bw(PAGE[k]) + 10, h), PAGE[k], page == k)) page = k;
         x += bw(PAGE[k]) + 14;
     }
@@ -1729,6 +1864,7 @@ static void draw(SDL_Window *w) {
         ui_clip(&ui, &pr);
         if (page == PAGE_TABLES) tables_page(pr);
         else if (page == PAGE_GROOVES) grooves_page(pr);
+        else if (page == PAGE_SYNTHS) synths_page(pr);
         else kits_page(pr);
     }
     ui_clip(&ui, NULL);
@@ -1771,7 +1907,7 @@ static void key(SDL_Window *w, const SDL_KeyboardEvent *k, int *quit) {
         } else if (c == SDLK_d) duplicate();
         return;
     }
-    if (c == SDLK_TAB) { page = (page + 1) % 4; return; }
+    if (c == SDLK_TAB) { page = (page + 1) % N_PAGES; return; }
     int notes = page == PAGE_NOTES, chosen = notes && sel_count();
     if (chosen && (c == SDLK_LEFT || c == SDLK_RIGHT || c == SDLK_UP || c == SDLK_DOWN)) {
         int by = c == SDLK_LEFT || c == SDLK_DOWN ? -1 : 1;
@@ -1891,6 +2027,18 @@ static int selftest(const char *file, const char *tmp) {
         undo_redo(0);
     }
 
+    /* a synth: the bass's filter opens instead, saved and read back */
+    {
+        GbtSynth y = song.synths[1];
+        uint8_t wave15[16];
+        memcpy(wave15, song.waves[31], 16);
+        y.cutoff_end = 0xF0;
+        y.resonance = 12;
+        synth_set(1, &y);
+        edit_done();
+        EXPECT(memcmp(wave15, song.waves[31], 16) != 0 && !sounds_as(orig, n0), "a synth's waves change, and the sound");
+    }
+
     /* kits: a built-in drum in a slot, saved and read back */
     GbtSong *drums = malloc(sizeof *drums);
     gbt_song_init(drums);
@@ -1905,10 +2053,17 @@ static int selftest(const char *file, const char *tmp) {
     char err[200];
     EXPECT(back && !gbt_song_load(back, tmp, err, sizeof err) && back->kits[2].length[4] == song.kits[2].length[4]
            && !memcmp(back->kits[2].name[4], "CLP", 3), "the clap read back");
+    EXPECT(back && back->synths[1].cutoff_end == 0xF0 && back->synths[1].resonance == 12
+           && !memcmp(back->waves[16], song.waves[16], 16 * 16), "the synth read back");
     FILE *f = fopen(tmp, "rb");
     char text[1 << 16] = "";
     if (f) { size_t got = fread(text, 1, sizeof text - 1, f); text[got] = 0; fclose(f); }
     EXPECT(strstr(text, "builtin clap") != NULL, "written as builtin clap");
+    EXPECT(strstr(text, "cutoff 208 to 240") && strstr(text, "resonance 12") && !strstr(text, "\nwave 1"),
+           "written as a synth line, not as waves");
+    undo_redo(0);
+    undo_redo(0);
+    EXPECT(sounds_as(orig, n0), "undo the kit and the synth");
     free(back);
     free(orig);
     remove(tmp);
@@ -1982,7 +2137,7 @@ int main(int argc, char **argv) {
     }
     find_notes();
     if (shot_ch >= 0 && shot_ch < GBT_CHANNELS) cur_ch = shot_ch;
-    if (page < 0 || page > PAGE_KITS) page = 0;
+    if (page < 0 || page >= N_PAGES) page = 0;
     if (shot_sel) select_all();
 
     int quit = 0, frames = 0;
