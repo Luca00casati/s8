@@ -1,6 +1,6 @@
 /* play.c - real-time playback (SDL2's audio), with a small keyboard
  * interface for muting channels, live mode and jamming over the song.
- * (For editing songs, use the tracker: ./editor)
+ * (For writing songs, use the studio: ./studio)
  *
  * Build: ./nob
  * Run:   ./play [song.s8] [--cgb] [--seconds N] [--midi DEVICE [--midi-sync]] [--midi-list]

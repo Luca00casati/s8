@@ -16,7 +16,6 @@ emulator, in plain C99.
   rewrites a song of the first version, and checks it sounds the same.
 - **`studio`**: write songs in a window: sections, a piano roll, a drum grid,
   instruments with sliders (SDL2).
-- **`editor`**: a terminal tracker editor, for every detail of a song: edit while it plays.
 - **`play`**: a minimal real-time player with keyboard jamming. `./play sound.wav`
   plays a `.wav`, such as one from `./song`.
 - **`gbcpu` / `gbsys`**: the whole Game Boy and Game Boy Color: CPU (SM83,
@@ -36,7 +35,7 @@ so all you need is a C compiler.
 
 ```sh
 cc -o nob nob.c   # once; nob rebuilds itself when nob.c changes
-./nob             # builds libs8.a, ./song and (with SDL2) ./studio, ./gb, ./editor, ./play, ./gbs
+./nob             # builds libs8.a, ./song and (with SDL2) ./studio, ./gb, ./play, ./gbs
 ./nob test        # all tests
 ./nob fetch-roms  # download the test ROMs into tests/roms (curl)
 ./nob romtest     # run them on the emulated CPU
@@ -46,7 +45,7 @@ cc -o nob nob.c   # once; nob rebuilds itself when nob.c changes
 Builds are incremental and compile in parallel; `CC` and `CXX` are honoured.
 The library itself (`gbapu.c gbtrack.c gbtsong.c gbtsong2.c gbtarr.c midi.c`) has no
 dependencies, not even libm. The programs with a window or sound (`studio`, `gb`, `play`,
-`editor`, `gbs`) need SDL2 (`apt install libsdl2-dev`, `brew install sdl2`, on Windows
+`gbs`) need SDL2 (`apt install libsdl2-dev`, `brew install sdl2`, on Windows
 `nob fetch-sdl2`); without it, `song` and the tests are still built.
 
 ### Downloads
@@ -90,14 +89,14 @@ without it, the other programs are still built.
 
 ```sh
 gcc -o nob nob.c
-CC=gcc CXX=g++ ./nob        # song.exe, and with SDL2 studio.exe, gb.exe, play.exe, editor.exe, gbs.exe
+CC=gcc CXX=g++ ./nob        # song.exe, and with SDL2 studio.exe, gb.exe, play.exe, gbs.exe
 CC=gcc CXX=g++ ./nob test
 ```
 
 `./nob fetch-sdl2` works here too, or set `S8_SDL2` to the options for another
 SDL2: `S8_SDL2="-I.../include/SDL2 -L.../lib -lSDL2"`.
 
-The editor, `play` and `gbs` run in the Windows console (Windows Terminal or
+`play` and `gbs` run in the Windows console (Windows Terminal or
 the classic console). `./nob fuzz` is for Linux and macOS.
 
 Cross-compiling from Linux, and running the tests with wine:
@@ -146,56 +145,13 @@ samples for the wave channel: the built-in ones, a `.wav`, or words to say).
 the section, `z s x d c v...` try the instrument; `ctrl+z` / `ctrl+y` undo
 and redo, `ctrl+o` opens and `ctrl+s` saves (format 2,
 [`docs/FORMAT.md`](docs/FORMAT.md)) with the system's file dialogs (zenity or
-kdialog on Linux). Songs that don't fit sections (made in the editor with
-chains in unusual places) open in `./editor`.
+kdialog on Linux). A song whose chains are in unusual places (an older song
+made with the tracker editor that s8 used to have) can't be shown as
+sections; it still plays, and its file can be edited by hand.
 
-## Tracker editor (`./editor`)
-
-```sh
-./editor mysong.s8     # open, or create if it doesn't exist
-./editor               # start from the built-in demo
-```
-
-A full-screen terminal tracker (80x24 or larger, any ANSI terminal) with
-the screens **SONG CHAIN PHRASE INSTR TABLE GROOVE WAVE KIT PROJECT**. Edits
-are heard immediately, even while the song plays. Press `?` in the editor
-for every key; the essentials:
-
-| key | action |
-|---|---|
-| `Tab` / `Shift-Tab` | next / previous screen |
-| `Enter`, `Esc` | open the chain/phrase/instrument/table under the cursor, go back |
-| `0`-`9` `A`-`F` | type a hex value; `Del` clears |
-| `+` `-`, `Shift`+arrows | value ±1, ±16 (notes: semitone, octave) |
-| `z s x d c v g b h n j m ,` and `q 2 w 3 e r 5 t 6 y 7 u i` | notes in the phrase screen (`F7`/`F8` octave) |
-| letters in a CMD column | command (`V`, `K`, `C`...), then type its parameter |
-| `<` `>` or `Ctrl`+left/right | previous / next chain, phrase, instrument... |
-| `Ctrl-N`, `Ctrl-K` | new item / clone item in the cell |
-| `Ctrl-C`, `Ctrl-V` | copy / paste the whole item (or song row) |
-| `Ctrl-B`, `Ctrl-A` | start a block selection (arrows extend it) / select all |
-| with a selection | `Ctrl-C` copy, `Ctrl-X` cut, `Del` clear, `+` `-` `Shift`+Up/Down transpose, `Esc` cancel |
-| `Ctrl-Z`, `Ctrl-Y` | undo / redo |
-| `Space` | play from the song cursor row / stop; on CHAIN or PHRASE: loop just that chain or phrase |
-| `F9` or `Ctrl-F` | follow: the cursor tracks the playing row, screens show what plays |
-| `F1`-`F4`, `F5`, `F6` | mute a channel, live mode, stop |
-| `Ctrl-S`, `Ctrl-W`, `Ctrl-O`, `Ctrl-Q` | save, save as, open, quit |
-| `Ctrl-E`, `Ctrl-T` | export .wav, export stems (one .wav per channel) |
-
-Block selection works on the SONG, CHAIN, PHRASE, TABLE, GROOVE and WAVE
-screens. `Ctrl-V` pastes the last thing copied: a block lands at the cursor
-and only fills cells of the same kind (notes onto notes, chains onto
-chains...). Transposing a block changes its notes, or its values when it has
-no notes; empty cells stay empty.
-
-In live mode (`F5`), `Space` queues the cursor's song row on that channel,
-`Ctrl-Space` queues the whole row and `Del` stops that channel; channels
-switch (or stop) at the end of their chain. The KIT screen loads `.wav` samples into slots (`Enter`), names them (`n`;
-phrases then show `KIK`, `SNR`... instead of notes), previews them (`p`),
-removes them (`Del`, the memory is reclaimed) or fills the kit with built-in
-drums (`b`).
-
-The UI and audio threads never share a lock: edits travel to the audio
-thread as small patches through a lock-free queue (`s8audio.c`).
+Edits are heard at once, even while the song plays: the window and the audio
+thread never share a lock, and edits travel to the audio thread as small
+patches through a lock-free queue (`s8audio.c`).
 
 ## Speech
 
@@ -212,10 +168,10 @@ English goes through a dictionary of ~140 common words, then spelling
 rules (approximate: when a word sounds wrong, spell it in phonemes). Text
 in capitals made only of phonemes is used as phonemes.
 
-In the editor, `w` on the KIT screen speaks into the selected slot
-(`hello @160` sets the pitch); `p` plays it, and phrases show the slot's
-name. The words are kept with the slot and saved in the `.s8` file, so `w`
-again shows them for editing. Phonemes: vowels `AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW`, and
+In the studio, `say...` on the Kits page speaks into the chosen slot, at the
+pitch of the slider next to it; `play` plays it, and the piano roll shows
+the slot's name. The words are kept with the slot and saved in the `.s8`
+file (`say hello @160` in a kit). Phonemes: vowels `AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW`, and
 `B CH D DH F G HH JH K L M N NG P R S SH T TH V W Y Z ZH`; `_` is a pause,
 stress digits (`AH0`) are ignored. A glottal pulse (voiced sounds) and noise
 (fricatives, bursts, aspiration) go through three formant resonators that
@@ -227,10 +183,11 @@ since one channel alone is only a quarter of the Game Boy's mix.
 
 ## Wave synth
 
-The SYNTH screen (and `synth` lines in `.s8`) makes wave-channel sounds that
-move, like LSDJ's synth: synth `n` renders 16 waves, `n0` to `nF`, morphing
-from the start values to the end values. An instrument plays them with
-`wave` `n0`, `wave_frames` `10`.
+`synth` lines in a `.s8` file make wave-channel sounds that move, like
+LSDJ's synth: synth `n` renders 16 waves, `n0` to `nF`, morphing from the
+start values to the end values. An instrument plays them with `synth n`
+([`docs/FORMAT.md`](docs/FORMAT.md)); the studio plays them, and they are
+changed in the file.
 
 - **shape**: sine, triangle, saw, square;
 - **filter**: lowpass, highpass, bandpass or off, with **resonance** 0-F;
@@ -301,8 +258,7 @@ another machine: browsers only allow AudioWorklet over https or on localhost.
 
 ## Exporting songs (`.vgm`, `.gbs`, `.gb`)
 
-`./song --vgm` / `--gbs` / `--rom`, or `Ctrl-E` in the editor with a `.vgm`,
-`.gbs` or `.gb` name, export a song played once through and looping back to
+`./song --vgm` / `--gbs` / `--rom` export a song played once through and looping back to
 the start.
 
 - **VGM** is the sound register log at 44.1 kHz timing.
@@ -478,16 +434,16 @@ states and rewinding; states are the same bytes on every system.
 
 ## MIDI
 
-`editor` and `play` take MIDI input on Linux, macOS and Windows, with no
+`play` takes MIDI input on Linux, macOS and Windows, with no
 extra libraries: raw MIDI device files on Linux, Core MIDI on macOS, the
 system MIDI API (winmm) on Windows.
 
 ```sh
-./editor --midi-list                     # the MIDI inputs, numbered
-./editor song.s8 --midi 0                # play notes from input 0
-./editor song.s8 --midi keystep          # macOS, Windows: part of the name
-./editor song.s8 --midi /dev/snd/midiC1D0 --midi-sync   # Linux: a device path;
-                                                        # also follow MIDI clock
+./play --midi-list                       # the MIDI inputs, numbered
+./play song.s8 --midi 0                  # play notes from input 0
+./play song.s8 --midi keystep            # macOS, Windows: part of the name
+./play song.s8 --midi /dev/snd/midiC1D0 --midi-sync   # Linux: a device path;
+                                                      # also follow MIDI clock
 ```
 
 - MIDI channels 1-4 play PU1, PU2, WAV and NOI (one note at a time, like the
@@ -559,7 +515,7 @@ tables, grooves, synths, waves and drum kits.
 
 Songs of the first version (`s8song 1`: numbered chains and phrases, in
 hex; described at the top of [`gbtsong.c`](gbtsong.c)) still load, and the
-editor saves a song in the version it was opened in. `./song --convert
+studio saves songs as format 2. `./song --convert
 old.s8 new.s8` rewrites one in the new version, then plays both and keeps
 the result only if they sound exactly the same.
 
@@ -599,13 +555,9 @@ sample: C-3 = slot 0, C#3 = slot 1, and so on.
 
 Every push is built and tested on Linux and Windows by GitHub Actions
 (`.github/workflows/ci.yml`): the build, `./nob test` and the test ROMs
-everywhere, plus an editor session, a fuzzing run and an install on Linux.
+everywhere, plus a fuzzing run and an install on Linux.
 macOS is off for now (GitHub's macOS machines are often not available); it last
 passed on 15 December 2026.
-
-`python3 tests/editor_test.py` types a whole session into the real editor in
-a pseudo-terminal (notes, undo, blocks, every screen, playback, saving,
-exports) and checks what it draws and the files it writes.
 
 `./nob fuzz [SCALE]` feeds about 20,000 malformed inputs (times SCALE) to
 every parser (`.s8`, `.m3u`, `.gbs`, ROMs, `.vgm`/`.vgz`, gzip, MIDI, `.wav`,

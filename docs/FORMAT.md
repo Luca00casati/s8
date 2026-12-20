@@ -109,7 +109,7 @@ song intro verse verse chorus verse - jam
 
 The sections in order. When the song reaches the end, it goes back to the
 start. A `-` ends a block: the song loops before it, and what follows is
-only played on purpose (live mode in the editor). Without a `song` line,
+only played on purpose (live mode in `./play`). Without a `song` line,
 every section plays in turn. Sections the song leaves out go after its end,
 past a `-`, so they are kept.
 
@@ -157,8 +157,8 @@ exactly the same sound; otherwise as `data`.
 
 ## What saving does
 
-Programs that save songs (the editor) keep the format a song was opened in.
-A format 2 file they save has the comments and the layout the writer
+The studio saves format 2; programs that save songs through the library
+keep the format a song was opened in. A format 2 file they save has the comments and the layout the writer
 chooses, and instruments numbered in order. A song format 2 can't hold is
 saved as format 1, so nothing is lost: more than 255 different bars or 128
 different parts, or a transposed wave part whose first note has no

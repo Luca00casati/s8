@@ -64,7 +64,7 @@ static int slot_named(const GbtKit *k, const char *name) {
     return -1;
 }
 
-/* "hello @160": the words and their pitch, as the editor takes them */
+/* "hello @160": the words and their pitch */
 static int speak(GbtSong *s, int kit, int slot, const char *words, char *err, int errlen) {
     char text[GBT_SAY_LEN];
     int pitch = 110;

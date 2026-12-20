@@ -1,151 +1,148 @@
 # Your first song with s8
 
-This walks you through making a short chiptune loop in the `editor`, step by
+This walks you through making a short chiptune loop in the studio, step by
 step. The finished song is in [`examples/first_song.s8`](../examples/first_song.s8):
-open it any time to compare (`./editor examples/first_song.s8`).
-
-You need a terminal of at least 80x24. Press `?` in the editor whenever you
-want the full list of keys.
+open it any time to compare (`./studio examples/first_song.s8`).
 
 ## 0. Build and start
 
 ```sh
-cc -o nob nob.c && ./nob
-./editor my_song.s8          # a new, empty song
+cc -o nob nob.c && ./nob     # Windows: see the README (nob fetch-sdl2 gets SDL2)
+./studio                     # a new song
 ```
+
+A new song has one section, `A`, four bars long, and six instruments: `lead`
+and `harmony` for the pulse channels, `bass` for the wave channel, `kick`,
+`snare` and `hat` for the noise channel.
 
 ## 1. How a song is organised
 
-s8 works like LSDJ:
-
-- the **SONG** screen has one column per channel: `PU1` and `PU2` (pulse
-  waves), `WAV` (wave channel) and `NOI` (noise). Each cell holds a **chain**;
-- a **chain** is a list of up to 16 **phrases**, each with a transpose;
-- a **phrase** is 16 rows of `NOTE INSTRUMENT COMMAND`; at the default speed
-  one row is a 16th note;
-- **instruments** set the sound; **tables** change it while a note plays.
-
-`Tab` moves between screens, `Enter` opens what is under the cursor
-(creating it if the cell is empty), `Esc` goes back.
+- The Game Boy has four **channels**: two pulse waves (`Pulse 1`, `Pulse 2`),
+  a `Wave` channel that plays a 32-sample waveform, and `Noise`. Each plays
+  one note at a time.
+- A song is made of **sections** (a verse, a chorus...), each up to 16 bars
+  of 16 steps on every channel. At the default speed a step is a 16th note.
+- The **song** is the order the sections play in, along the top of the
+  window. When it gets to the end it starts again.
+- **Instruments** set the sound, on the right.
 
 ## 2. The melody
 
-1. On the SONG screen, row `00`, column `PU1`: press `Enter`. A new chain
-   `00` is created and opened.
-2. On the CHAIN screen, row `0`: press `Enter` again. Phrase `00` opens.
-3. Type the melody with the piano keys. With the default octave 4, the upper
-   row `q 2 w 3 e r 5 t 6 y 7 u i` plays C-5 to C-6, and the lower row
-   `z s x d c v g b h n j m ,` plays C-4 to C-5. Each note moves the cursor
-   down a row; press `Down` to leave a row empty.
+1. The `Notes` page is open, on `1 Pulse 1`, with `lead` chosen on the right.
+2. Click on the piano roll to put a note in: the row is the pitch (the keys
+   on the left are labelled at each C), the column is the step. Drag to the
+   right before letting go to say how long the note lasts; otherwise it
+   lasts until the next one. Right click takes a note away.
 
-   Phrase `00` of the example: `e` (E-5), down, `t` (G-5), down, `i` (C-6),
-   down twice, `u` (B-5), and so on. Notes play as you type them.
-4. Add vibrato to the last note: move right to the CMD column, type `V`,
-   then `42` (speed 4, depth 2). Press `?` to see what each command does,
-   or just look at the help on the right of the screen.
+   The example's first bar: E5 on step 1, G5 on 3, C6 on 5, B5 on 8, G5 on
+   11, E5 on 13. The wheel scrolls up and down; `z s x d c v...` on the
+   keyboard try the instrument without writing anything.
+3. Press `enter` to loop the section, `enter` again (or `esc`) to stop.
+
+Made a mistake? `ctrl+z` undoes, `ctrl+y` redoes.
 
 ## 3. The lead instrument
 
-The phrase's instrument column filled in `00` for you. Move the cursor onto
-it and press `Enter`: the INSTR screen opens.
+With `lead` chosen, the right side shows its sound:
 
-- `envelope` `B3`: volume B (11 of 15), fading slowly (period 3).
-- `duty` `02`: a 50% square wave. `00` is thin, `03` sounds like `01`.
-- `vibrato` `sine`: change it with `+` / `-`.
+- **Volume** 11 of 15, **Fade** 3: the note fades out slowly. Fade 0 holds
+  the note; the `fade` button turns it into a swell.
+- **Duty** 50%: a square wave. 12% is thin and nasal, 25% in between.
+- **Pan**: left, right or both speakers.
 
-Type hex values directly; `+` / `-` step them; `Del` clears.
+Release a slider to hear the change.
 
-## 4. More phrases
+## 4. More bars, and moving notes
 
-Go back to the chain (`Esc` twice) and fill rows 1 to 3 with phrases for the
-chords Am, F and G: put the cursor on an empty row and press `Ctrl-N` for a
-new phrase, or `Ctrl-K` on a filled row to **clone** it and change only a
-few notes. `<` and `>` step through phrases on the PHRASE screen.
+Bars 2 to 4 follow the chords Am, F and G. To start from bar 1: shift+drag a
+box round its notes, `ctrl+c`, move the mouse to the start of bar 2 and
+`ctrl+v`. Then change a few notes: drag one to move it, or choose notes and
+use the arrow keys (up/down a semitone, shift: an octave; left/right a step,
+shift: a bar). `delete` removes the chosen notes.
 
-Press `Space` on the CHAIN screen to loop the chain; `Space` again stops.
+## 5. Effects: vibrato, chords
 
-## 5. Chords on the second channel
+Choose the last note of a bar (click it): under the piano roll, click
+`vibrato`, and set **speed** 4 and **depth** 2. A small dot on the note
+shows it has an effect.
 
-On the SONG screen, row `00`, column `PU2`: `Enter` for a new chain, and give
-it four phrases with one long note each (C-4, A-3, F-3, G-3).
-
-On each note, the command `C47` plays an **arpeggio**: the note, +4 and +7
-semitones (a major chord), cycling every tick. Use `C37` for minor (A-3).
-
-Use a new instrument (`01`) with `envelope` `72`, `duty` `01` and `pan` `L`,
-so the chords sit on the left.
+Now `2 Pulse 2`, with `harmony`: one long note per bar, C4, A3, F3 and G3.
+Choose all four (`ctrl+a`) and give them the `chord` effect: **2nd +** 4 and
+**3rd +** 7 play the note, 4 and 7 semitones up, in turn, fast: a major
+chord. The A3 is minor: choose it alone and set 3 and 7. `harmony` has
+Volume 7, Fade 2, Duty 25% and Pan left, so the chords sit on the left.
 
 ## 6. Bass on the wave channel
 
-The wave channel plays a 32-sample waveform. On the WAVE screen, `s`, `t`,
-`w` and `q` fill the current wave with a sine, triangle, saw or square, and
-`Up` / `Down` change single samples.
+`3 Wave`, with `bass`: C3 and C4 an octave apart, bouncing (C3 on step 1,
+C4 on 5, C3 on 9, 11 and 13, C4 on 15), then the same on A2, F2 and G2.
+On the right, the wave's shape: `sine`, `tri`, `saw` or `square`, with a
+picture of the 32 samples it plays. A saw sounds like a classic synth bass.
 
-For a bass that moves, use the **wave synth**. On the SYNTH screen (after
-WAVE), synth `01` renders 16 waves, `10` to `1F`, that morph from the start
-values of its parameters to the end values. The example's synth is a saw
-through a lowpass filter that closes (`cutoff` `D0`, `cutoff end` `30`),
-with a little `resonance` (`7`). The two small pictures show the first and
-last wave as you edit.
-
-Then instrument `02` plays the 16 waves in turn: `wave` `10`,
-`wave_frames` `10` (16), `wave_speed` `02`, `wave_loop` `pingpong`. Bass
-notes are C-3, A-2, F-2 and G-2, on the beat.
+The example's bass moves: a **wave synth** (`synth 1` in the file) makes 16
+waves, a saw through a filter that closes, and `bass` plays them in turn.
+Synths are written in the file ([`FORMAT.md`](FORMAT.md)); the studio plays
+them.
 
 ## 7. Drums
 
-The noise channel plays noise; the note sets its pitch.
+`4 Noise` is a grid: a row for each drum instrument, a column for each step.
+Click to put a hit in, drag to put in several, right click to take them
+away.
 
-- **Snare**: instrument `04`, `envelope` `D2`, note A-5.
-- **Hi-hat**: instrument `05`, `envelope` `51`, `noise_7bit` `01` (metallic),
-  note C-8.
-- **Kick**: instrument `03`, `envelope` `F2`, note C-2, with **table** `00`.
-  A table runs one row per tick: the example's transposes `18 0E 08 04 00
-  FC F8 F4` make the noise drop in pitch quickly, and `H08` holds the last
-  row. Open it from the instrument's `table` field with `Enter`.
+- **Kick**: steps 1, 9 and 11 of each bar. On the right, `kick` has
+  Pitch C2, and a **table**: choose `Table 0` with its slider, then `edit`.
+- The `Tables` page shows table 0: a row each tick, with a transpose
+  (+24, +14, +8, +4, 0, -4, -8, -12) that makes the noise drop quickly, and
+  `hop` on row 8 that holds the last row. That drop is the kick's thump.
+- **Snare** (Pitch A5) on 5 and 13; **hat** (Pitch C8, `metallic`) on 3, 7
+  and 15.
 
-The last bar uses `R12` on a snare: it retriggers every 2 ticks, a roll.
+The last bar has a snare roll: choose the last snare and give it the
+`retrig` effect, **fade** 1, **every** 2: it plays again every 2 ticks.
 
-## 8. Listening
+## 8. Sections and the song
 
-- `Space` on the SONG screen plays from the cursor row; on CHAIN or PHRASE
-  it loops just that one.
-- `F9` makes the cursor follow the music.
-- `F1`-`F4` mute channels.
-- `Ctrl-Z` undoes, `Ctrl-Y` redoes.
+`copy` on the left makes a copy of the section (`A2`); change something in
+it, and `+ add` puts the chosen section in the song again. Click a section
+along the top to edit it, `<` `>` to move it, `remove` to take it out.
+`space` plays the song from the chosen place, `M` next to a channel mutes
+it. `Bars` on the left makes the section longer or shorter.
+
+`Grooves` sets how long each step lasts: `swing` makes every other step
+longer.
 
 ## 9. Samples and speech
 
-The wave channel can also play **drum kits**: short samples streamed through
-it, as in LSDJ. On the KIT screen:
+The wave channel can also play **drum kits**: short samples, as in LSDJ. On
+the `Kits` page, choose a slot (C3, C#3...) and:
 
-- `b` fills the kit with built-in drums (kick, snare, hats, clap, toms, rim);
-- `Enter` loads a `.wav` of your own into a slot;
-- `w` **speaks** words into a slot: type English (`game over`) or, when a
-  word comes out wrong, phonemes (`G EY M  OW V ER`). `@160` raises the
-  pitch. Press `w` again to edit the words.
+- click `kick`, `snare`, `clap`... for a built-in drum;
+- `load .wav` for a sample of your own;
+- `say...` speaks words into it: English (`game over`) or, when a word comes
+  out wrong, phonemes (`G EY M  OW V ER`). The `pitch` slider sets the
+  voice.
 
-Then set an instrument's `kit` field to that kit and play it on the WAV
-channel: C-3 plays slot 0, C#3 slot 1, and so on.
+`make one` makes an instrument for the kit (or choose a kit on a wave
+instrument). Play it on the wave channel: C3 plays the first slot, C#3 the
+next, and the piano keys show the samples' names.
 
 ## 10. Save and share
 
-- `Ctrl-S` saves the `.s8` file. It is plain text: you can read it, diff it
+- `ctrl+s` saves the `.s8` file. It is plain text: you can read it, diff it
   and write it by hand. [`FORMAT.md`](FORMAT.md) explains it, and
   `./song --convert old.s8 new.s8` brings a song of the first version to
   the current one.
-- `Ctrl-E` exports. The name you type picks the format:
-  - `song.wav`: audio;
-  - `song.vgm`: a chip register log;
-  - `song.gbs`: Game Boy music that plays in GBS players;
-  - `song.gb`: a **Game Boy ROM** for emulators or a flash cartridge.
-- `Ctrl-T` exports one `.wav` per channel (stems).
-
-From the command line: `./song my_song.s8 out.wav`, `./song my_song.s8 --rom
-out.gb`, and so on.
+- From the command line, `./song` makes the rest:
+  - `./song my_song.s8 out.wav`: audio (`./song --stems my_song.s8 out.wav`:
+    one file per channel too);
+  - `./song my_song.s8 --vgm out.vgm`: a chip register log;
+  - `--gbs out.gbs`: Game Boy music that plays in GBS players;
+  - `--rom out.gb`: a **Game Boy ROM** for emulators or a flash cartridge.
 
 ## 11. Performing: live mode
 
-Press `F5`. Now `Space` on a SONG cell queues that row on its channel, and
-`Ctrl-Space` queues the whole row: channels switch at the end of their
-current chain, so you can launch sections like clips. `Del` stops a channel.
+`./play my_song.s8` plays it with a small keyboard interface: `p` turns
+live mode on, and `i` / `o` queue the previous or next song row; channels
+switch at the end of what they are playing, so you can launch sections like
+clips.

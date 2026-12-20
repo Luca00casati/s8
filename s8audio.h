@@ -43,7 +43,7 @@ void s8a_play_chain(int channel, int chain);     /* loop one chain  */
 void s8a_play_phrase(int channel, int phrase);   /* loop one phrase */
 void s8a_stop(void);
 void s8a_note(int channel, int note, int instr);
-/* like s8a_note, but the note is cut after one beat (editor previews) */
+/* like s8a_note, but the note is cut after one beat (the studio's previews) */
 void s8a_preview(int channel, int note, int instr);
 void s8a_mute(int channel, int muted);
 void s8a_live(int on);

@@ -1,8 +1,8 @@
 /* nob.c - build script for s8 (https://github.com/tsoding/nob.h).
  *
  * Bootstrap once:   cc -o nob nob.c
- * Then:             ./nob                  build libs8.a, song, play, editor, gbs,
- *                                          and gb if SDL2 is installed
+ * Then:             ./nob                  build libs8.a, song, and studio, gb,
+ *                                          play, gbs if SDL2 is installed
  *                   ./nob test             build and run all tests
  *                   ./nob golden           re-record the demo render hashes
  *                   ./nob install [--prefix /usr/local] [--destdir DIR]
@@ -35,10 +35,9 @@ static const char *LIB_SRC[] = { "gbapu.c", "gbtrack.c", "gbtsong.c", "gbtsong2.
 static const char *LIB_HDR[] = { "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbstate.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h" };
 /* Every object is rebuilt when any of these change (simple and safe). */
 static const char *ALL_HDR[] = { "gbvideo.h", "gbapu.h", "gbtrack.h", "midi.h", "gbcpu.h", "gbsys.h", "gbstate.h", "gbrip.h", "m3u.h", "inflate.h", "vgm.h", "speech.h",
-                                 "demo.h", "s8audio.h", "editor.h", "term.h", "msvc.h", "gbtsong.h" };
-/* the terminal layer (terminal programs with sound) and the editors' other files */
+                                 "demo.h", "s8audio.h", "term.h", "msvc.h", "gbtsong.h" };
+/* the terminal layer (play, gbs) and the studio's other files */
 static const char *TERM_SRC[] = { "term.c" };
-static const char *EDITOR_SRC[] = { "edit.c", "draw.c" };
 static const char *STUDIO_SRC[] = { "studio_ui.c", "studio_os.c", "font.h", "studio.h" };
 
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -234,7 +233,7 @@ static void append_sdl2(Cmd *cmd, const char *flags, bool libs) {
 /* link a program: main source + extra sources + libs8.a. Programs that
    play sound use SDL2's audio (P_AUDIO, P_GBS, P_STUDIO); without SDL2
    they are not built. */
-enum { P_PLAIN = 0, P_AUDIO = 1, P_CXX = 2, P_GBS = 4, P_EDITOR = 8, P_STUDIO = 16 };
+enum { P_PLAIN = 0, P_AUDIO = 1, P_CXX = 2, P_GBS = 4, P_STUDIO = 16 };
 static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     bool sdl = kind & (P_AUDIO | P_GBS | P_STUDIO), tracker = kind & (P_AUDIO | P_STUDIO), term = kind & (P_AUDIO | P_GBS);
     bool cplusplus = kind & P_CXX, demo = !cplusplus && !(kind & P_GBS);
@@ -250,8 +249,6 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     if (demo) extra[n_extra++] = obj_of("demo.c");
     if (tracker) extra[n_extra++] = "s8audio.c";
     if (term) extra[n_extra++] = TERM_SRC[0];
-    if (kind & P_EDITOR)
-        for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) extra[n_extra++] = EDITOR_SRC[i];
     if (kind & P_STUDIO)
         for (size_t i = 0; i < ARRAY_LEN(STUDIO_SRC); i++) extra[n_extra++] = STUDIO_SRC[i];
     out = exe(out);
@@ -265,8 +262,6 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     append_out(cmd, out);
     cmd_append(cmd, src);
     if (term) cmd_append(cmd, TERM_SRC[0]);
-    if (kind & P_EDITOR)
-        for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) cmd_append(cmd, EDITOR_SRC[i]);
     if (kind & P_STUDIO) cmd_append(cmd, STUDIO_SRC[0], STUDIO_SRC[1]);
     if (tracker) cmd_append(cmd, "s8audio.c");
     if (demo) cmd_append(cmd, obj_of("demo.c"));
@@ -318,7 +313,6 @@ static bool build_all(Cmd *cmd) {
     return build_lib(cmd)
         && link_prog(cmd, "song", "song.c", P_PLAIN)              /* no -lm: libm-free */
         && link_prog(cmd, "play", "play.c", P_AUDIO)
-        && link_prog(cmd, "editor", "editor.c", P_AUDIO | P_EDITOR)
         && link_prog(cmd, "gbs", "gbs.c", P_GBS)
         && link_prog(cmd, "studio", "studio.c", P_STUDIO)
         && build_gb(cmd, "gb", "gb.c", &gb);
@@ -504,7 +498,7 @@ static bool dist(Cmd *cmd, const char *name) {
     if (!mkdir_if_not_exists("dist") || !mkdir_if_not_exists(dir) ||
         !mkdir_if_not_exists(temp_sprintf("%s/docs", dir)) ||
         !mkdir_if_not_exists(temp_sprintf("%s/examples", dir))) return false;
-    static const char *progs[] = { "song", "studio", "play", "editor", "gbs", "gb" };
+    static const char *progs[] = { "song", "studio", "play", "gbs", "gb" };
     for (size_t i = 0; i < ARRAY_LEN(progs); i++)
         if (i < 1 || file_exists(exe(progs[i])) == 1)           /* the rest need SDL2 */
         if (!copy_file(exe(progs[i]), temp_sprintf("%s/%s", dir, exe(progs[i])))) return false;

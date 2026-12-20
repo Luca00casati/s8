@@ -5,8 +5,7 @@
  * The song is a list of sections (a verse, a chorus...), each a few bars of
  * notes on the four Game Boy channels, and the order they play in. Notes go
  * on a piano roll (drums on a grid); instruments are set with sliders. It
- * saves song files of format 2 (docs/FORMAT.md). Songs it can't show as
- * sections open in ./editor.
+ * saves song files of format 2 (docs/FORMAT.md).
  *
  * Mouse: left click puts a note (drag right: how long it lasts), right click
  * takes it away. Click a note to choose it, drag it to move it (its last
@@ -753,7 +752,7 @@ static int open_file(const char *p) {
         free(text);
     }
     if (gbt_arr_from_song(&a, s)) {
-        say("this song can't be shown as sections: open it in ./editor");
+        say("this song can't be shown as sections (its chains are in unusual places); its file can still be edited by hand");
         free(s);
         gbt_arr_free(&a);
         return -1;

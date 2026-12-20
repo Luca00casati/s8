@@ -24,14 +24,11 @@ jobs:
       - name: Bootstrap nob
         run: cc -o nob nob.c
 
-      - name: Build (libs8.a, song, studio, play, editor, gbs, gb)
+      - name: Build (libs8.a, song, studio, play, gbs, gb)
         run: ./nob
 
       - name: Unit, accuracy and C++ tests
         run: ./nob test
-
-      - name: A scripted session in the editor
-        run: python3 tests/editor_test.py
 
       - name: Fuzz every parser under AddressSanitizer + UBSan
         run: ./nob fuzz
@@ -72,7 +69,7 @@ jobs:
       - name: Bootstrap nob
         run: gcc -o nob nob.c
 
-      - name: Build (song, studio, play, editor, gbs, gb as .exe)
+      - name: Build (song, studio, play, gbs, gb as .exe)
         run: ./nob
 
       - name: Unit, accuracy and C++ tests
