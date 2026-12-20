@@ -48,7 +48,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <math.h>
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -96,10 +95,27 @@ static double lowcut_hz = 90, lc_a, lc_x[2], lc_y[2];   /* one-pole high-pass */
 static double highcut_hz = 13000;                       /* 2-pole Butterworth low-pass */
 static double hc_b0, hc_b1, hc_b2, hc_a1, hc_a2, hc_z1[2], hc_z2[2];
 
+/* tiny math for the filters (as in gbapu.c): no libm */
+static double m_sin(double x) {                         /* |x| <= pi here */
+    if (x > M_PI / 2) x = M_PI - x; else if (x < -M_PI / 2) x = -M_PI - x;
+    double x2 = x * x, term = x, sum = x;
+    for (int n = 1; n < 12; n++) { term *= -x2 / ((2 * n) * (2 * n + 1)); sum += term; }
+    return sum;
+}
+static double m_cos(double x) { return m_sin(M_PI / 2 - x); }
+static double m_exp(double x) {                         /* range-halving + Taylor */
+    int k = 0;
+    while (x > 0.5 || x < -0.5) { x *= 0.5; k++; }
+    double term = 1, sum = 1;
+    for (int n = 1; n < 20; n++) { term *= x / n; sum += term; }
+    while (k--) sum *= sum;
+    return sum;
+}
+
 static void tone_init(void) {
-    if (lowcut_hz > 0) lc_a = exp(-2 * M_PI * lowcut_hz / RATE);
+    if (lowcut_hz > 0) lc_a = m_exp(-2 * M_PI * lowcut_hz / RATE);
     if (highcut_hz > 0 && highcut_hz < RATE / 2) {      /* RBJ cookbook low-pass, Q = 1/sqrt(2) */
-        double w = 2 * M_PI * highcut_hz / RATE, cw = cos(w), al = sin(w) / (2 * M_SQRT1_2), a0 = 1 + al;
+        double w = 2 * M_PI * highcut_hz / RATE, cw = m_cos(w), al = m_sin(w) / (2 * M_SQRT1_2), a0 = 1 + al;
         hc_b0 = (1 - cw) / 2 / a0; hc_b1 = (1 - cw) / a0; hc_b2 = hc_b0;
         hc_a1 = -2 * cw / a0; hc_a2 = (1 - al) / a0;
     } else highcut_hz = 0;
