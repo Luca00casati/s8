@@ -293,9 +293,9 @@ async function main() {
     await screen("released", white);
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
     // which machine: the screen is white on a Game Boy, gray on a Color, black on a GBA
-    const other = (type, code) => { const b = tinyGame(); b.fill(0, 0x150, 0x200); b[0x147] = type; Buffer.from(code).copy(b, 0x150); return b; };
+    const other = (type, code) => { const b = tinyGame(); b.fill(0, 0x134, 0x143); b.write("OTHER GAME", 0x134); b.fill(0, 0x150, 0x200); b[0x147] = type; Buffer.from(code).copy(b, 0x150); return b; };
     await choose("machine.gb", other(0, [0x48, 0xcb, 0x21, 0xcb, 0x37, 0xe6, 0x01, 0xb1, 0xe0, 0x47, 0x18, 0xfe]));
-    await screen("a Game Boy game runs on a Game Boy", v => v.shown && v.playing && white(v));
+    await screen("a Game Boy game runs on a Game Boy", v => v.title === "OTHER GAME" && v.shown && v.playing && white(v));
     await page.select("#machine", "1");
     await screen("or on a Color", v => gray(v) && v.playing);
     await page.select("#machine", "2");
