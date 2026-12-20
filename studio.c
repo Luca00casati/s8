@@ -9,18 +9,27 @@
  * sections open in ./editor.
  *
  * Mouse: left click puts a note (drag right: how long it lasts), right click
- * takes it away; wheel scrolls (with shift: along the bars).
+ * takes it away. Click a note to choose it, drag it to move it (its last
+ * step: to make it longer or shorter); shift+drag chooses the notes in a
+ * box, ctrl+click adds one. Wheel scrolls (with shift: along the bars).
  * Keys:  space play the song (from the chosen place) / stop
- *        enter loop the section        1-4 channel
+ *        enter loop the section        1-4 channel     tab next page
  *        z s x d c v g b h n j m ,  try the instrument; - = octave
- *        ctrl+z undo, ctrl+y redo, ctrl+s save, ctrl+shift+s save as,
- *        ctrl+n new song, delete clear the channel in this section
+ *        arrows move the chosen notes (shift: an octave, a bar)
+ *        delete remove them (none chosen: clear the channel here)
+ *        ctrl+a choose all, ctrl+c / ctrl+v copy and paste (at the mouse),
+ *        ctrl+d copy them after themselves
+ *        ctrl+z undo, ctrl+y redo, ctrl+o open, ctrl+s save,
+ *        ctrl+shift+s save as, ctrl+n new song
+ * Pages: notes, tables (run by instruments or the A effect), grooves (the
+ * timing of steps), kits (drum samples played on the wave channel).
  * Drop a .s8 file on the window to open it.
  */
 #define _DEFAULT_SOURCE
 #include "studio.h"
 #include "s8audio.h"
 #include "gbtsong.h"
+#include "speech.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,14 +77,30 @@ static Snap undo[UNDO_MAX], redo_[UNDO_MAX];
 static int nundo, nredo;
 static int editing, edit_changed;                /* inside a drag that edits */
 
-/* text entry (rename, save as) */
-enum { ENTRY_NONE, ENTRY_SECTION, ENTRY_INSTR, ENTRY_SAVE };
+/* text entry (rename, and file names when there is no file dialog) */
+enum { ENTRY_NONE, ENTRY_SECTION, ENTRY_INSTR, ENTRY_SAVE, ENTRY_OPEN, ENTRY_WAV, ENTRY_SAY, ENTRY_SLOT };
 static int entry;
 static char entry_buf[256];
 
 /* clipboard: one part */
 static GbtStep clip[GBT_SECTION_STEPS];
 static int clip_len;
+
+/* the chosen notes (where they start) in the current section and channel */
+static uint8_t selected[GBT_SECTION_STEPS];
+static int sel_sec = -1, sel_ch = -1;
+typedef struct { int at, off, eff; GbtStep st; } Unit;   /* a note, the off that ends it (or -1), its instrument */
+static Unit nclip[GBT_SECTION_STEPS];             /* copied notes, from step 0 */
+static int nnclip;
+
+enum { PAGE_NOTES, PAGE_TABLES, PAGE_GROOVES, PAGE_KITS };
+static int page, cur_table, cur_groove, cur_kit, cur_slot, say_pitch = 110;
+static int table_row = -1, table_col;
+static int hover_step = -1;                       /* the step under the mouse, or -1 */
+static SDL_Window *window;
+static void find_notes(void);
+static Ui ui;
+static int W, H;
 
 static void say(const char *fmt, ...) {
     va_list ap;
@@ -324,8 +349,338 @@ static int note_end(const GbtStep *part, int n, int i) {
     return n;
 }
 
-static void preview(int note, int instr) {
-    if (audio_ok && instr != GBT_NONE) s8a_preview(cur_ch, note, instr);
+static void preview_on(int ch, int note, int instr) {
+    if (audio_ok && instr != GBT_NONE && instr < GBT_NUM_INSTR) s8a_preview(ch, note, instr);
+}
+static void preview(int note, int instr) { preview_on(cur_ch, note, instr); }
+
+/* ---------------- chosen notes ---------------- */
+static void sel_check(void) {
+    if (sel_sec == cur_sec && sel_ch == cur_ch) return;
+    memset(selected, 0, sizeof selected);
+    sel_sec = cur_sec;
+    sel_ch = cur_ch;
+}
+
+static int sel_count(void) {
+    int c = 0, n = part_steps();
+    sel_check();
+    if (sec()->part[cur_ch] != GBT_PART_PLAY) return 0;
+    for (int i = 0; i < n; i++) c += selected[i] && sec()->step[cur_ch][i].note;
+    return c;
+}
+
+/* the noise channel's rows: its instruments, and any other that plays there */
+static int drum_rows(int *list) {
+    const GbtSection *s = sec();
+    const GbtStep *part = s->step[GBT_NOI];
+    int n = s->part[GBT_NOI] == GBT_PART_PLAY ? s->length[GBT_NOI] * STEPS : 0, nlist = instr_list(GBT_NOI, list);
+    for (int i = 0; i < n; i++) {
+        int in = part[i].note ? instr_at(part, i) : GBT_NONE, k = 0;
+        while (k < nlist && list[k] != in) k++;
+        if (in != GBT_NONE && k == nlist && nlist < GBT_NUM_INSTR) list[nlist++] = in;
+    }
+    return nlist;
+}
+
+static int row_of(const int *list, int nlist, int instr) {
+    for (int k = 0; k < nlist; k++) if (list[k] == instr) return k;
+    return -1;
+}
+
+/* the chosen notes of a part, each with its instrument written out */
+static int units_of(const GbtStep *part, int n, Unit *u) {
+    int nu = 0;
+    for (int i = 0; i < n; i++) {
+        if (!selected[i] || !part[i].note) continue;
+        int e = note_end(part, n, i);
+        u[nu].at = i;
+        u[nu].off = e < n && is_off(&part[e]) ? e : -1;
+        u[nu].st = part[i];
+        u[nu].eff = instr_at(part, i);
+        nu++;
+    }
+    return nu;
+}
+
+/* put a note at t; its instrument is written only if the one before differs
+   (an instrument written on a note starts it again, which can be heard) */
+static void place(GbtStep *part, int t, GbtStep s, int eff) {
+    if (s.instr == GBT_NONE && eff != GBT_NONE && instr_at(part, t - 1) != eff) s.instr = (uint8_t)eff;
+    part[t] = s;
+}
+
+/* notes that kept no instrument of their own, and now would get another one */
+static void keep_instruments(GbtStep *part, int n, const int *was) {
+    for (int j = 0; j < n; j++)
+        if (part[j].note && !selected[j] && part[j].instr == GBT_NONE && was[j] != GBT_NONE && instr_at(part, j) != was[j])
+            part[j].instr = (uint8_t)was[j];
+}
+
+static void instruments_of(const GbtStep *part, int n, int *was) {
+    for (int j = 0; j < n; j++) was[j] = part[j].note ? instr_at(part, j) : GBT_NONE;
+}
+
+static void silent_if_empty(void) {
+    GbtSection *s = sec();
+    int empty = 1;
+    for (int i = 0; i < GBT_SECTION_STEPS && empty; i++) empty = is_rest(&s->step[cur_ch][i]);
+    if (empty && s->part[cur_ch] == GBT_PART_PLAY) { s->part[cur_ch] = GBT_PART_SILENT; s->length[cur_ch] = (uint8_t)s->bars; }
+}
+
+/* the chosen notes of `from` moved by dstep steps and dnote semitones (on
+   the noise channel: rows), into part; they stay chosen */
+static void move_notes(GbtStep *part, const GbtStep *from, int n, int dstep, int dnote) {
+    static Unit u[GBT_SECTION_STEPS];
+    int list[GBT_NUM_INSTR], drums = cur_ch == GBT_NOI;
+    memcpy(part, from, (size_t)n * sizeof *part);
+    int nlist = drums ? drum_rows(list) : 0, nu = units_of(from, n, u);
+    if (!nu) return;
+    int lo = n, hi = -1, plo = 127, phi = 0, rlo = GBT_NUM_INSTR, rhi = -1;
+    static int was[GBT_SECTION_STEPS];
+    instruments_of(from, n, was);
+    for (int k = 0; k < nu; k++) {
+        int r = drums ? row_of(list, nlist, u[k].eff) : -1;
+        if (u[k].at < lo) lo = u[k].at;
+        if (u[k].at > hi) hi = u[k].at;
+        if (u[k].off > hi) hi = u[k].off;                 /* an off at the end stays in */
+        if (u[k].st.note < plo) plo = u[k].st.note;
+        if (u[k].st.note > phi) phi = u[k].st.note;
+        if (r >= 0 && r < rlo) rlo = r;
+        if (r > rhi) rhi = r;
+    }
+    if (lo + dstep < 0) dstep = -lo;
+    if (hi + dstep >= n) dstep = n - 1 - hi;
+    if (drums) {
+        if (rhi < 0) dnote = 0;
+        if (rlo + dnote < 0) dnote = -rlo;
+        if (rhi + dnote >= nlist) dnote = nlist - 1 - rhi;
+    } else {
+        if (plo + dnote < 12) dnote = 12 - plo;
+        if (phi + dnote > 127) dnote = 127 - phi;
+    }
+    for (int k = 0; k < nu; k++) {
+        clear_step(part, n, u[k].at);
+        if (u[k].off >= 0) clear_step(part, n, u[k].off);
+    }
+    memset(selected, 0, sizeof selected);
+    for (int k = 0; k < nu; k++) {
+        GbtStep s = u[k].st;
+        int t = u[k].at + dstep;
+        int eff = u[k].eff;
+        if (drums && dnote) {
+            int r = row_of(list, nlist, eff);
+            if (r >= 0) { s.instr = (uint8_t)list[r + dnote]; s.note = (uint8_t)instr_note(s.instr); eff = s.instr; }
+        } else if (!drums) s.note = (uint8_t)(s.note + dnote);
+        place(part, t, s, eff);
+        selected[t] = 1;
+    }
+    for (int k = 0; k < nu; k++) {
+        int o = u[k].off + dstep;
+        if (u[k].off >= 0 && o < n && is_rest(&part[o])) { part[o].cmd = 'K'; part[o].param = 0; }
+    }
+    keep_instruments(part, n, was);
+}
+
+static void nudge(int dstep, int dnote) {
+    static GbtStep from[GBT_SECTION_STEPS];
+    if (!sel_count()) return;
+    edit_begin();
+    memcpy(from, sec()->step[cur_ch], sizeof from);
+    move_notes(sec()->step[cur_ch], from, part_steps(), dstep, dnote);
+    edit_change();
+    edit_done();
+}
+
+static void delete_selected(void) {
+    static Unit u[GBT_SECTION_STEPS];
+    GbtStep *part = sec()->step[cur_ch];
+    int n = part_steps(), nu = sel_count() ? units_of(part, n, u) : 0;
+    if (!nu) return;
+    edit_begin();
+    for (int k = 0; k < nu; k++) {
+        clear_step(part, n, u[k].at);
+        if (u[k].off >= 0 && is_off(&part[u[k].off])) clear_step(part, n, u[k].off);
+    }
+    memset(selected, 0, sizeof selected);
+    silent_if_empty();
+    edit_change();
+    edit_done();
+}
+
+/* copy the chosen notes; returns the first one's step, or -1 */
+static int copy_selected(void) {
+    if (!sel_count()) return -1;
+    nnclip = units_of(sec()->step[cur_ch], part_steps(), nclip);
+    int lo = nclip[0].at;
+    for (int k = 0; k < nnclip; k++) {
+        nclip[k].at -= lo;
+        if (nclip[k].off >= 0) nclip[k].off -= lo;
+    }
+    return lo;
+}
+
+static void paste_at(int t0) {
+    if (!nnclip) { say("copy some notes first (choose them, then ctrl+c)"); return; }
+    edit_begin();
+    make_playing();
+    GbtStep *part = sec()->step[cur_ch];
+    int n = part_steps();
+    static int was[GBT_SECTION_STEPS];
+    instruments_of(part, n, was);
+    memset(selected, 0, sizeof selected);
+    for (int k = 0; k < nnclip; k++) {
+        int t = t0 + nclip[k].at;
+        if (t < 0 || t >= n) continue;
+        place(part, t, nclip[k].st, nclip[k].eff);
+        selected[t] = 1;
+    }
+    for (int k = 0; k < nnclip; k++) {
+        int o = t0 + nclip[k].off;
+        if (nclip[k].off >= 0 && o < n && is_rest(&part[o])) { part[o].cmd = 'K'; part[o].param = 0; }
+    }
+    keep_instruments(part, n, was);
+    edit_change();
+    edit_done();
+}
+
+static void duplicate(void) {
+    int lo = copy_selected();
+    if (lo < 0) return;
+    int span = nclip[nnclip - 1].at + 1;                /* rounded up to whole beats */
+    paste_at(lo + (span + 3) / 4 * 4);
+}
+
+static void select_all(void) {
+    const GbtStep *part = sec()->step[cur_ch];
+    int n = part_steps();
+    sel_check();
+    for (int i = 0; i < n; i++) selected[i] = part[i].note != 0;
+}
+
+/* ---------------- effects ---------------- */
+enum { FX_NIB, FX_BYTE, FX_SIGNED, FX_PAN, FX_DUTY };
+typedef struct { char cmd; const char *name, *a, *b; int lo, hi, kind; const char *help; } Fx;
+static const Fx FX[] = {
+    { 'C', "chord",   "2nd +", "3rd +", 0, 15, FX_NIB,    "an arpeggio: the note, then x and y semitones up, in turn" },
+    { 'V', "vibrato", "speed", "depth", 0, 15, FX_NIB,    "vibrato, shaped by the instrument" },
+    { 'L', "slide",   "ticks", NULL,    0, 255, FX_BYTE,  "slide from the last note to this one" },
+    { 'P', "bend",    "speed", NULL, -128, 127, FX_SIGNED, "bend the pitch, 1/64 semitone a tick (down: negative)" },
+    { 'R', "retrig",  "fade",  "every", 0, 15, FX_NIB,    "play the note again every y ticks, x softer each time" },
+    { 'K', "cut",     "after ticks", NULL, 0, 255, FX_BYTE, "stop the note after some ticks" },
+    { 'D', "delay",   "ticks", NULL,    0, 255, FX_BYTE,  "start the step a few ticks late" },
+    { 'E', "envelope","volume", "fade", 0, 15, FX_NIB,    "change the volume and fade (fade 8+: swell; wave: 0-3)" },
+    { 'W', "duty",    "wave",  NULL,    0, 255, FX_DUTY,  "pulse: duty; wave channel: which wave plays" },
+    { 'O', "pan",     NULL,    NULL,    0, 3, FX_PAN,     "left, right or both speakers" },
+    { 'F', "finetune","amount", NULL, -128, 127, FX_SIGNED, "tune by 1/256 semitone" },
+    { 'A', "table",   "table", NULL,    0, GBT_NUM_TABLES - 1, FX_BYTE, "run a table from now" },
+    { 'G', "groove",  "groove", NULL,   0, GBT_NUM_GROOVES - 1, FX_BYTE, "play the steps with another groove" },
+    { 'H', "hop",     "to step", NULL,  0, 15, FX_BYTE,   "go on with the next bar from step x (in a table: to row x)" },
+    { 'T', "tempo",   "bpm",   NULL,    20, 255, FX_BYTE, "change the tempo" },
+    { 'M', "master",  "left",  "right", 0, 7, FX_NIB,     "the Game Boy's master volume, left and right" },
+    { 'S', "sweep",   "value", NULL,    0, 255, FX_BYTE,  "pulse 1: frequency sweep (NR10); noise: 1 metallic" },
+    { 'Z', "random",  "+hi",   "+lo",   0, 15, FX_NIB,    "the last effect again, its value plus a random amount" },
+};
+#define N_FX ((int)(sizeof FX / sizeof FX[0]))
+
+static const Fx *fx_of(char cmd) {
+    for (int k = 0; k < N_FX; k++) if (FX[k].cmd == cmd) return &FX[k];
+    return NULL;
+}
+
+static void fx_text(char cmd, uint8_t param, char *buf, size_t size) {
+    const Fx *f = fx_of(cmd);
+    if (!cmd) snprintf(buf, size, "-");
+    else snprintf(buf, size, "%c%02X %s", cmd, param, f ? f->name : "");
+}
+
+/* choose an effect and its value; 1 if they changed. ch: the channel it plays on */
+static int fx_editor(Rect r, int id, char *cmd, uint8_t *param, int ch) {
+    int h = ui.ch + 6, x = r.x, y = r.y;
+    char c0 = *cmd;
+    uint8_t p0 = *param;
+    if (ui_button(&ui, rect(x, y, 56, h), "none", !*cmd)) { *cmd = 0; *param = 0; }
+    x += 60;
+    for (int k = 0; k < N_FX; k++) {
+        int w = ui_text_w(&ui, FX[k].name) + 12;
+        if (x + w > r.x + r.w) { x = r.x; y += h + 4; }
+        if (ui_button(&ui, rect(x, y, w, h), FX[k].name, *cmd == FX[k].cmd)) {
+            *cmd = FX[k].cmd;
+            *param = (uint8_t)(FX[k].kind == FX_NIB ? 0x00 : FX[k].lo < 0 ? 0 : FX[k].lo);
+            if (FX[k].cmd == 'C') *param = 0x47;                    /* a major chord */
+            if (FX[k].cmd == 'V') *param = 0x42;
+            if (FX[k].cmd == 'O') *param = 3;
+            if (FX[k].cmd == 'T') *param = (uint8_t)song.tempo;
+        }
+        x += w + 4;
+    }
+    y += h + 8;
+    x = r.x;
+    const Fx *f = fx_of(*cmd);
+    if (f) {
+        int a = *param >> 4, b = *param & 15, v = *param;
+        char shown[24];
+        switch (f->kind) {
+        case FX_NIB:
+            if (*cmd == 'E' && ch == GBT_WAV) {
+                v &= 3;
+                if (ui_slider(&ui, id, rect(x, y, 220, h), "volume", &v, 0, 3, NULL)) *param = (uint8_t)v;
+                break;
+            }
+            if (ui_slider(&ui, id, rect(x, y, 200, h), f->a, &a, f->lo, f->hi, NULL)) *param = (uint8_t)(a << 4 | b);
+            if (ui_slider(&ui, id + 1, rect(x + 210, y, 200, h), f->b, &b, f->lo, f->hi, NULL)) *param = (uint8_t)(a << 4 | b);
+            break;
+        case FX_BYTE:
+            if (v < f->lo) v = f->lo;
+            if (v > f->hi) v = f->hi;
+            if (ui_slider(&ui, id, rect(x, y, 300, h), f->a, &v, f->lo, f->hi, NULL)) *param = (uint8_t)v;
+            break;
+        case FX_SIGNED:
+            v = (int8_t)*param;
+            snprintf(shown, sizeof shown, "%+d", v);
+            if (ui_slider(&ui, id, rect(x, y, 300, h), f->a, &v, f->lo, f->hi, shown)) *param = (uint8_t)(int8_t)v;
+            break;
+        case FX_PAN: {
+            static const char *const PAN[4] = { "off", "left", "right", "both" };
+            for (int k = 0; k < 4; k++)
+                if (ui_button(&ui, rect(x + k * 80, y, 76, h), PAN[k], (*param & 3) == k)) *param = (uint8_t)k;
+            break;
+        }
+        case FX_DUTY:
+            if (ch == GBT_WAV || ch == GBT_NOI) {
+                if (ui_slider(&ui, id, rect(x, y, 300, h), "wave", &v, 0, 255, NULL)) *param = (uint8_t)v;
+            } else {
+                static const char *const DUTY[4] = { "12%", "25%", "50%", "75%" };
+                for (int k = 0; k < 4; k++)
+                    if (ui_button(&ui, rect(x + k * 64, y, 60, h), DUTY[k], (*param & 3) == k)) *param = (uint8_t)k;
+            }
+            break;
+        }
+        ui_text(&ui, x + 430, y + 3, f->help, C_DIM);
+    } else if (*cmd) ui_textf(&ui, x, y + 3, C_DIM, "effect %c%02X", *cmd, *param);
+    return *cmd != c0 || *param != p0;
+}
+
+/* the effect of the chosen notes */
+static void fx_strip(Rect r) {
+    GbtStep *part = sec()->step[cur_ch];
+    int n = part_steps(), count = sel_count(), first = -1;
+    ui_fill(&ui, r, C_PANEL);
+    if (!count) {
+        ui_text(&ui, r.x + 8, r.y + 8, "Choose notes (click, or shift+drag a box) to give them an effect.", C_DIM);
+        return;
+    }
+    for (int i = 0; i < n && first < 0; i++) if (selected[i] && part[i].note) first = i;
+    char c = part[first].cmd, nm[8];
+    uint8_t prm = part[first].param;
+    note_text(part[first].note, nm, sizeof nm);
+    if (count == 1) ui_textf(&ui, r.x + 8, r.y + 6, C_TEXT, "%s, bar %d step %d:", nm, first / STEPS + 1, first % STEPS + 1);
+    else ui_textf(&ui, r.x + 8, r.y + 6, C_TEXT, "%d notes:", count);
+    if (fx_editor(rect(r.x + 8, r.y + ui.ch + 10, r.w - 16, r.h - ui.ch - 10), 30, &c, &prm, cur_ch)) {
+        edit_begin();
+        for (int i = 0; i < n; i++) if (selected[i] && part[i].note) { part[i].cmd = c; part[i].param = prm; }
+        edit_change();
+    }
 }
 
 /* ---------------- loading and saving ---------------- */
@@ -431,6 +786,37 @@ static int save_to(const char *p) {
     return 0;
 }
 
+static void start_entry(int what, const char *text);
+
+static void save_dialog(void) {
+    char p[1024];
+    int r = os_file_dialog(window, 1, "s8", path[0] ? path : "song.s8", p, sizeof p);
+    if (r == -2) start_entry(ENTRY_SAVE, path[0] ? path : "song.s8");
+    else if (r == 0) save_to(p);
+}
+
+static void open_dialog(void) {
+    char p[1024];
+    int r = os_file_dialog(window, 0, "s8", path[0] ? path : NULL, p, sizeof p);
+    if (r == -2) start_entry(ENTRY_OPEN, "");
+    else if (r == 0 && !open_file(p)) find_notes();
+}
+
+static void load_wav(const char *p) {
+    edit_begin();
+    if (gbt_kit_load_wav(&song, cur_kit, cur_slot, p)) say("can't load %s (not a .wav, or the kit is full)", p);
+    else { snprintf(song.kits[cur_kit].link[cur_slot], GBT_LINK_LEN, "%s", p); say("loaded %s", p); }
+    edit_change();
+    edit_done();
+}
+
+static void wav_dialog(void) {
+    char p[1024];
+    int r = os_file_dialog(window, 0, "wav", NULL, p, sizeof p);
+    if (r == -2) start_entry(ENTRY_WAV, "");
+    else if (r == 0) load_wav(p);
+}
+
 static void start_entry(int what, const char *text) {
     entry = what;
     snprintf(entry_buf, sizeof entry_buf, "%s", text);
@@ -447,6 +833,18 @@ static void finish_entry(int ok) {
         size_t n = strlen(entry_buf);
         if (n < 3 || SDL_strcasecmp(entry_buf + n - 3, ".s8")) strncat(entry_buf, ".s8", sizeof entry_buf - n - 1);
         save_to(entry_buf);
+        return;
+    }
+    if (what == ENTRY_OPEN) { if (entry_buf[0] && !open_file(entry_buf)) find_notes(); return; }
+    if (what == ENTRY_WAV) { if (entry_buf[0]) load_wav(entry_buf); return; }
+    if (what == ENTRY_SAY || what == ENTRY_SLOT) {
+        char err[120] = "";
+        if (!entry_buf[0]) return;
+        edit_begin();
+        if (what == ENTRY_SLOT) gbt_kit_name(&song, cur_kit, cur_slot, entry_buf);
+        else if (gbt_kit_speak(&song, cur_kit, cur_slot, entry_buf, say_pitch, err, sizeof err)) say("%s", err[0] ? err : "can't say that");
+        edit_change();
+        edit_done();
         return;
     }
     if (!good_name(entry_buf)) { say("a name is letters, digits, - and _, up to 15 (not a channel's name)"); return; }
@@ -478,9 +876,9 @@ static int may_discard(SDL_Window *w) {
     int which = 0;
     if (SDL_ShowMessageBox(&box, &which) < 0) return 1;
     if (which == 1) {
-        if (path[0]) return save_to(path) == 0;
-        start_entry(ENTRY_SAVE, "song.s8");
-        return 0;
+        if (!path[0]) save_dialog();
+        else save_to(path);
+        return !dirty;
     }
     return which == 2;
 }
@@ -517,12 +915,10 @@ static int playing_at(int *step) {
 }
 
 /* ---------------- drawing and the mouse ---------------- */
-static Ui ui;
-static int W, H;
 
 /* grid drag */
-enum { DRAG_NONE, DRAG_LENGTH, DRAG_ERASE, DRAG_PAINT, DRAG_UNPAINT };
-static int drag, drag_step, drag_note, drag_instr, drag_step_was;
+enum { DRAG_NONE, DRAG_LENGTH, DRAG_ERASE, DRAG_PAINT, DRAG_UNPAINT, DRAG_MOVE, DRAG_BOX };
+static int drag, drag_step, drag_instr, drag_step_was;
 
 static int bw(const char *label) { return ui_text_w(&ui, label) + 20; }
 
@@ -531,9 +927,11 @@ static void top_bar(SDL_Window *w) {
     ui_fill(&ui, rect(0, 0, W, h + 12), C_PANEL);
     if (ui_button(&ui, rect(x, y, bw("New"), h), "New", 0) && may_discard(w)) { open_text(STARTER); say("a new song"); }
     x += bw("New") + 4;
-    if (ui_button(&ui, rect(x, y, bw("Save"), h), "Save", 0)) { if (path[0]) save_to(path); else start_entry(ENTRY_SAVE, "song.s8"); }
+    if (ui_button(&ui, rect(x, y, bw("Open"), h), "Open", 0) && may_discard(w)) open_dialog();
+    x += bw("Open") + 4;
+    if (ui_button(&ui, rect(x, y, bw("Save"), h), "Save", 0)) { if (path[0]) save_to(path); else save_dialog(); }
     x += bw("Save") + 4;
-    if (ui_button(&ui, rect(x, y, bw("Save as"), h), "Save as", 0)) start_entry(ENTRY_SAVE, path[0] ? path : "song.s8");
+    if (ui_button(&ui, rect(x, y, bw("Save as"), h), "Save as", 0)) save_dialog();
     x += bw("Save as") + 20;
     int playing_song = st.playing && !looping, playing_loop = st.playing && looping;
     if (ui_button(&ui, rect(x, y, bw("Stop"), h), playing_song ? "Stop" : "Play", playing_song)) { if (playing_song) stop(); else play_song(); }
@@ -541,13 +939,13 @@ static void top_bar(SDL_Window *w) {
     if (ui_button(&ui, rect(x, y, bw("Loop section"), h), playing_loop ? "Stop loop" : "Loop section", playing_loop)) { if (playing_loop) stop(); else play_loop(); }
     x += bw("Loop section") + 20;
     int tempo = song.tempo;
-    if (ui_slider(&ui, 1, rect(x, y, 180, h), "Tempo", &tempo, 40, 300, NULL)) {
+    if (ui_slider(&ui, 1, rect(x, y, 170, h), "Tempo", &tempo, 40, 255, NULL)) {
         edit_begin();
         song.tempo = tempo;
         edit_change();
         if (audio_ok) s8a_tempo(tempo);
     }
-    x += 196;
+    x += 184;
     if (ui_button(&ui, rect(x, y, bw("Undo"), h), "Undo", 0)) undo_redo(0);
     x += bw("Undo") + 4;
     if (ui_button(&ui, rect(x, y, bw("Redo"), h), "Redo", 0)) undo_redo(1);
@@ -666,18 +1064,27 @@ static void instrument_panel(Rect r) {
     char shown[32];
     ui_textf(&ui, x, y, INSTR_COLOR[i % 8], "%s", song.instr_name[i]);
     y += ui.ch + 8;
-    if (home == GBT_WAV && in->kit != GBT_NONE) {
-        ui_text(&ui, x, y, "a drum kit: notes from C3 play", C_DIM); y += ui.ch + 2;
-        ui_text(&ui, x, y, "its samples", C_DIM);
-        return;
-    }
     if (home == GBT_WAV) {
         static const char *const VOL[3] = { "100%", "50%", "25%" };
         ui_text(&ui, x, y + 5, "Volume", C_TEXT);
         for (int v = 1; v <= 3; v++)
             if (ui_button(&ui, rect(x + 90 + (v - 1) * 64, y, 60, h), VOL[v - 1], in->volume == v)) { edit_begin(); in->volume = (uint8_t)v; }
         y += h + 8;
-        if (in->wave_frames > 1) { ui_text(&ui, x, y, "wave synth: change it in the file", C_DIM); y += ui.ch + 8; }
+        ui_text(&ui, x, y + 5, "Kit", C_TEXT);
+        static const char *const KIT[5] = { "no", "0", "1", "2", "3" };
+        for (int k = 0; k < 5; k++) {
+            int kit = k ? k - 1 : GBT_NONE;
+            if (ui_button(&ui, rect(x + 60 + k * 46, y, 42, h), KIT[k], in->kit == kit)) { edit_begin(); in->kit = (uint8_t)kit; in->kit2 = GBT_NONE; }
+        }
+        y += h + 8;
+        if (in->kit < GBT_NUM_KITS) {
+            if (ui_button(&ui, rect(x, y, 90, h), "loop", in->kit_loop)) { edit_begin(); in->kit_loop = !in->kit_loop; }
+            if (ui_button(&ui, rect(x + 96, y, 90, h), "grit", in->kit_grit)) { edit_begin(); in->kit_grit = !in->kit_grit; }
+            if (ui_button(&ui, rect(x + 192, y, w - 192, h), "edit kit", 0)) { page = PAGE_KITS; cur_kit = in->kit; }
+            y += h + 6;
+            ui_text(&ui, x, y, "notes from C3 play its samples", C_DIM);
+            y += ui.ch + 8;
+        } else if (in->wave_frames > 1) { ui_text(&ui, x, y, "wave synth: change it in the file", C_DIM); y += ui.ch + 8; }
         else {
             static const char *const SHAPE[4] = { "sine", "tri", "saw", "square" };
             static const int ID[4] = { GBT_WAVE_SINE, GBT_WAVE_TRIANGLE, GBT_WAVE_SAW, GBT_WAVE_SQUARE };
@@ -724,6 +1131,11 @@ static void instrument_panel(Rect r) {
             y += h + 8;
         }
     }
+    int tbl = in->table < GBT_NUM_TABLES ? in->table : -1;
+    if (ui_slider(&ui, 14, rect(x, y, w - 150, h), "Table", &tbl, -1, GBT_NUM_TABLES - 1, tbl < 0 ? "none" : NULL)) { edit_begin(); in->table = (uint8_t)(tbl < 0 ? GBT_NONE : tbl); }
+    if (ui_button(&ui, rect(x + w - 144, y, 70, h), "edit", 0)) { page = PAGE_TABLES; if (tbl >= 0) cur_table = tbl; }
+    if (ui_button(&ui, rect(x + w - 70, y, 70, h), in->table_step ? "/step" : "/tick", 0)) { edit_begin(); in->table_step = !in->table_step; }
+    y += h + 8;
     int len = in->length, lim = home == GBT_WAV ? 255 : 64;
     snprintf(shown, sizeof shown, "%s", len ? "" : "off");
     if (ui_slider(&ui, 13, rect(x, y, w, h), "Cut", &len, 0, lim, len ? NULL : shown)) { edit_begin(); in->length = (uint8_t)len; }
@@ -736,7 +1148,7 @@ static void instrument_panel(Rect r) {
     y += h + 8;
 
     if (memcmp(&was, in, sizeof was) || song.instr_note[i] != note_was) edit_change();
-    if (ui.released && ui.active >= 10 && ui.active <= 13)   /* a slider let go: hear it */
+    if (ui.released && ui.active >= 10 && ui.active <= 14)   /* a slider let go: hear it */
         preview(home == GBT_NOI ? instr_note(i) : 12 * octave + 12, i);
 }
 
@@ -757,27 +1169,24 @@ static void channel_tabs(int x, int y, int w) {
 }
 
 /* the notes of the current channel in the current section */
+static GbtStep move_from[GBT_SECTION_STEPS];
+static uint8_t move_sel[GBT_SECTION_STEPS];
+static int drag_row, drag_ds, drag_dr, box_step, box_row;
+
 static void grid(Rect area) {
     GbtSection *s = sec();
     GbtStep *part = s->step[cur_ch];
-    int n = part_steps(), drums = cur_ch == GBT_NOI;
+    int n = part_steps(), drums = cur_ch == GBT_NOI, playing_part = s->part[cur_ch] == GBT_PART_PLAY;
     int keys_w = drums ? 110 : 44, head = ui.ch + 6;
     Rect g = rect(area.x + keys_w, area.y + head, area.w - keys_w, area.h - head);
     int cell = g.w / (n ? n : 1);                    /* the whole section, if it fits */
     if (cell > 28) cell = 28;
     if (cell < 10) cell = 10;
     int vis_steps = g.w / cell, rows_vis = g.h / ROW_H;
-    int list[GBT_NUM_INSTR], nlist = 0;
-    if (drums) {
-        nlist = instr_list(GBT_NOI, list);
-        for (int i = 0; i < n; i++) {               /* and any other instrument playing here */
-            int in = part[i].note ? instr_at(part, i) : GBT_NONE, k = 0;
-            while (k < nlist && list[k] != in) k++;
-            if (in != GBT_NONE && k == nlist && nlist < GBT_NUM_INSTR) list[nlist++] = in;
-        }
-        rows_vis = nlist;
-    }
+    int list[GBT_NUM_INSTR], nlist = drums ? drum_rows(list) : 0;
+    if (drums) rows_vis = nlist;
     int row_h = drums ? (nlist ? (g.h / nlist < 40 ? g.h / nlist : 40) : 40) : ROW_H;
+    sel_check();
     if (first_step > n - vis_steps) first_step = n - vis_steps;
     if (first_step < 0) first_step = 0;
 
@@ -789,6 +1198,7 @@ static void grid(Rect area) {
     if (top_note[cur_ch] > 127) top_note[cur_ch] = 127;
     if (top_note[cur_ch] < rows_vis + 11) top_note[cur_ch] = rows_vis + 11;
     int top = top_note[cur_ch];
+    int kin = cur_instr[cur_ch], kit = !drums && kin < GBT_NUM_INSTR ? song.instr[kin].kit : GBT_NONE;
 
     ui_fill(&ui, area, C_BG);
     /* bar numbers */
@@ -812,9 +1222,15 @@ static void grid(Rect area) {
             if (ui_in(&ui, rect(area.x, y, keys_w, row_h)) && ui.pressed) preview(note, cur_instr[cur_ch]);
         }
     }
-    for (int r = 0; r < rows_vis && !drums; r++) {  /* the Cs' names, over the keys */
-        int note = top - r, y = g.y + r * row_h;
-        if (note % 12 == 0 && y + row_h <= g.y + g.h) ui_textf(&ui, area.x + 2, y + row_h - 8 * ui.scale + 1, 0x16181d, "C%d", note / 12 - 1);
+    for (int r = 0; r < rows_vis && !drums; r++) {  /* names over the keys: Cs, or a kit's samples */
+        int note = top - r, y = g.y + r * row_h, sl = note - GBT_KIT_NOTE(0);
+        if (y + row_h > g.y + g.h) break;
+        if (kit < GBT_NUM_KITS && sl >= 0 && sl < GBT_KIT_SLOTS) {
+            if (song.kits[kit].length[sl]) {
+                ui_fill(&ui, rect(area.x, y, keys_w - 2, row_h - 1), 0xe0c45c);
+                ui_text(&ui, area.x + 2, y + row_h - 8 * ui.scale + 1, song.kits[kit].name[sl][0] ? song.kits[kit].name[sl] : "smp", 0x16181d);
+            }
+        } else if (note % 12 == 0) ui_textf(&ui, area.x + 2, y + row_h - 8 * ui.scale + 1, 0x16181d, "C%d", note / 12 - 1);
     }
     /* step lines */
     for (int i = first_step; i <= n && i <= first_step + vis_steps; i++) {
@@ -828,22 +1244,25 @@ static void grid(Rect area) {
     /* notes */
     Rect clipr = rect(g.x, g.y, g.w, rows_vis * row_h);
     ui_clip(&ui, &clipr);
-    if (s->part[cur_ch] == GBT_PART_PLAY)
+    if (playing_part)
         for (int i = 0; i < n; i++) {
             const GbtStep *p = &part[i];
             int x = g.x + (i - first_step) * cell;
             if (drums) {
                 if (!p->note) continue;
-                int in = instr_at(part, i), r = 0;
-                while (r < nlist && list[r] != in) r++;
-                if (r == nlist) continue;
-                ui_fill(&ui, rect(x + 2, g.y + r * row_h + 3, cell - 4, row_h - 7), INSTR_COLOR[in % 8]);
+                int in = instr_at(part, i), r = row_of(list, nlist, in);
+                if (r < 0) continue;
+                Rect nr = rect(x + 2, g.y + r * row_h + 3, cell - 4, row_h - 7);
+                ui_fill(&ui, nr, selected[i] ? 0xffffff : INSTR_COLOR[in % 8]);
+                if (selected[i]) ui_fill(&ui, rect(nr.x + 3, nr.y + 3, nr.w - 6, nr.h - 6), INSTR_COLOR[in % 8]);
                 if (p->cmd) ui_fill(&ui, rect(x + cell / 2 - 1, g.y + r * row_h + row_h - 4, 3, 3), 0xffffff);
             } else if (p->note) {
                 int e = note_end(part, n, i), r = top - p->note, in = instr_at(part, i);
                 if (r < 0 || r >= rows_vis) continue;
                 int y = g.y + r * row_h;
-                ui_fill(&ui, rect(x + 1, y + 1, (e - i) * cell - 2, row_h - 3), in == GBT_NONE ? C_DIM : INSTR_COLOR[in % 8]);
+                Rect nr = rect(x + 1, y + 1, (e - i) * cell - 2, row_h - 3);
+                ui_fill(&ui, nr, selected[i] ? 0xffffff : in == GBT_NONE ? C_DIM : INSTR_COLOR[in % 8]);
+                if (selected[i]) ui_fill(&ui, rect(nr.x + 2, nr.y + 2, nr.w - 4, nr.h - 4), in == GBT_NONE ? C_DIM : INSTR_COLOR[in % 8]);
                 ui_fill(&ui, rect(x + 1, y + 1, 3, row_h - 3), 0xffffff);
                 if (p->cmd) ui_fill(&ui, rect(x + 5, y + row_h / 2 - 1, 3, 3), 0x16181d);
             } else if (is_off(p)) {
@@ -855,11 +1274,6 @@ static void grid(Rect area) {
         }
     if (here && play_step < n)
         ui_fill(&ui, rect(g.x + (play_step - first_step) * cell, g.y, 2, rows_vis * row_h), C_WARN);
-    ui_clip(&ui, NULL);
-    if (n < first_step + vis_steps)                  /* past the section's end */
-        ui_fill(&ui, rect(g.x + (n - first_step) * cell + 1, g.y, (first_step + vis_steps - n) * cell, rows_vis * row_h), 0x101215);
-    if (s->part[cur_ch] == GBT_PART_RESTART)
-        ui_text(&ui, g.x + 12, g.y + 12, "This channel starts again from the block's first section here. Click to write notes instead.", C_DIM);
 
     /* the mouse */
     int over = ui_in(&ui, clipr) && !ui.clicked_on;
@@ -869,32 +1283,90 @@ static void grid(Rect area) {
     if (step < 0) step = 0;
     if (row < 0) row = 0;
     if (row >= rows_vis) row = rows_vis - 1;
-    if (over && (ui.pressed || ui.rpressed)) {
-        edit_begin();
-        make_playing();
-        if (drums) {
-            if (nlist == 0) { say("make an instrument for the noise channel first"); edit_done(); return; }
-            int in = list[row], has = part[step].note && instr_at(part, step) == in;
-            drag = ui.rpressed || has ? DRAG_UNPAINT : DRAG_PAINT;
-            drag_instr = in;
-            cur_instr[cur_ch] = in;
-            if (drag == DRAG_PAINT) preview(instr_note(in), in);
-        } else if (ui.rpressed) drag = DRAG_ERASE;
-        else {
+    hover_step = ui_in(&ui, clipr) ? step : -1;
+    if (drag == DRAG_BOX) {
+        int s0 = step < box_step ? step : box_step, r0 = row < box_row ? row : box_row;
+        int sw = step - box_step, rh = row - box_row;
+        if (sw < 0) sw = -sw;
+        if (rh < 0) rh = -rh;
+        ui_box(&ui, rect(g.x + (s0 - first_step) * cell, g.y + r0 * row_h, (sw + 1) * cell, (rh + 1) * row_h), C_WARN);
+    }
+    ui_clip(&ui, NULL);
+    if (n < first_step + vis_steps)                  /* past the section's end */
+        ui_fill(&ui, rect(g.x + (n - first_step) * cell + 1, g.y, (first_step + vis_steps - n) * cell, rows_vis * row_h), 0x101215);
+    if (s->part[cur_ch] == GBT_PART_RESTART)
+        ui_text(&ui, g.x + 12, g.y + 12, "This channel starts again from the block's first section here. Click to write notes instead.", C_DIM);
+    if (drums && !nlist) ui_text(&ui, g.x + 12, g.y + 12, "No instruments for the noise channel: make one on the right.", C_DIM);
+
+    if (over && ui.pressed) {
+        int hit = -1;
+        if (playing_part && rows_vis > 0) {
+            if (drums) { if (part[step].note && instr_at(part, step) == list[row]) hit = step; }
+            else
+                for (int i = step; i >= 0; i--) {     /* the note sounding at this step, if on this row */
+                    if (!part[i].note) { if (is_off(&part[i])) break; continue; }
+                    if (part[i].note == top - row && note_end(part, n, i) > step) hit = i;
+                    break;
+                }
+        }
+        if (ui.shift) {
+            drag = DRAG_BOX;
+            box_step = step;
+            box_row = row;
+            if (!ui.ctrl) memset(selected, 0, sizeof selected);
+        } else if (hit >= 0) {
+            int e = note_end(part, n, hit), in = instr_at(part, hit);
+            if (!drums && step == e - 1 && e - hit > 1) {   /* its last step: how long */
+                edit_begin();
+                drag = DRAG_LENGTH;
+                drag_step = drag_step_was = hit;
+            } else {
+                if (ui.ctrl) selected[hit] = !selected[hit];
+                else if (!selected[hit]) { memset(selected, 0, sizeof selected); selected[hit] = 1; }
+                edit_begin();
+                drag = DRAG_MOVE;
+                drag_step = step;
+                drag_row = row;
+                drag_ds = drag_dr = 0;
+                memcpy(move_from, part, sizeof move_from);
+                memcpy(move_sel, selected, sizeof move_sel);
+                if (drums) cur_instr[cur_ch] = in;
+                preview(part[hit].note, in);
+            }
+        } else if (drums) {
+            if (!nlist) say("make an instrument for the noise channel first");
+            else {
+                edit_begin();
+                make_playing();
+                memset(selected, 0, sizeof selected);
+                drag = DRAG_PAINT;
+                drag_instr = cur_instr[cur_ch] = list[row];
+                preview(instr_note(drag_instr), drag_instr);
+            }
+        } else {
             int note = top - row, in = cur_instr[cur_ch];
-            if (in == GBT_NONE) { say("make an instrument for this channel first"); edit_done(); return; }
-            if (!(part[step].note == note)) {
+            if (in == GBT_NONE) say("make an instrument for this channel first");
+            else {
+                edit_begin();
+                make_playing();
+                memset(selected, 0, sizeof selected);
                 GbtStep put = { (uint8_t)note, (uint8_t)in, 0, 0 };
                 part[step] = put;
+                selected[step] = 1;
+                drag = DRAG_LENGTH;
+                drag_step = drag_step_was = step;
+                preview(note, in);
+                edit_change();
             }
-            drag = DRAG_LENGTH;
-            drag_step = drag_step_was = step;
-            drag_note = note;
-            preview(note, part[step].instr != GBT_NONE ? part[step].instr : in);
-            edit_change();
         }
         ui.clicked_on = 1;
+    } else if (over && ui.rpressed) {
+        edit_begin();
+        drag = drums ? DRAG_UNPAINT : DRAG_ERASE;
+        drag_instr = drums && nlist ? list[row] : GBT_NONE;
+        ui.clicked_on = 1;
     }
+    n = part_steps();                                 /* a click may have made the part play */
     if (drag && (ui.down || ui.rdown)) {
         if (drag == DRAG_LENGTH && step != drag_step_was && nundo) {   /* as at the press, then longer */
             const GbtSection *was = &undo[nundo - 1].arr.sec[cur_sec];
@@ -904,32 +1376,52 @@ static void grid(Rect area) {
             if (step > drag_step && step + 1 < n && is_rest(&part[step + 1])) part[step + 1].cmd = 'K', part[step + 1].param = 0;
             drag_step_was = step;
             edit_change();
-        } else if (drag == DRAG_ERASE) {
+        } else if (drag == DRAG_MOVE) {
+            int ds = step - drag_step, dr = drums ? row - drag_row : drag_row - row;
+            if (ds != drag_ds || dr != drag_dr) {
+                memcpy(selected, move_sel, sizeof selected);
+                move_notes(part, move_from, n, ds, dr);
+                drag_ds = ds;
+                drag_dr = dr;
+                edit_change();
+            }
+        } else if (drag == DRAG_ERASE && playing_part) {
             int note = top - row;
             for (int i = step; i >= 0; i--) {        /* the note that sounds here, on this row */
                 if (!part[i].note) { if (is_off(&part[i]) && i < step) break; continue; }
                 if (part[i].note == note && note_end(part, n, i) > step) {
                     int e = note_end(part, n, i);
                     clear_step(part, n, i);
+                    selected[i] = 0;
                     if (e < n && is_off(&part[e])) clear_step(part, n, e);
                     edit_change();
                 }
                 break;
             }
             if (is_off(&part[step])) { clear_step(part, n, step); edit_change(); }
-        } else if (drag == DRAG_PAINT || drag == DRAG_UNPAINT) {
+        } else if ((drag == DRAG_PAINT || drag == DRAG_UNPAINT) && drag_instr != GBT_NONE) {
             int has = part[step].note && instr_at(part, step) == drag_instr;
             if (drag == DRAG_PAINT && !has) {
                 GbtStep put = { (uint8_t)instr_note(drag_instr), (uint8_t)drag_instr, 0, 0 };
                 part[step] = put;
                 edit_change();
-            } else if (drag == DRAG_UNPAINT && has) { clear_step(part, n, step); edit_change(); }
+            } else if (drag == DRAG_UNPAINT && has) { clear_step(part, n, step); selected[step] = 0; edit_change(); }
         }
     }
     if (drag && !ui.down && !ui.rdown) {
-        int empty = 1;                                /* nothing left: the channel is silent */
-        for (int i = 0; i < GBT_SECTION_STEPS && empty; i++) empty = is_rest(&part[i]);
-        if (empty && s->part[cur_ch] == GBT_PART_PLAY) { s->part[cur_ch] = GBT_PART_SILENT; s->length[cur_ch] = (uint8_t)s->bars; edit_change(); }
+        if (drag == DRAG_BOX && playing_part) {
+            int s0 = step < box_step ? step : box_step, s1 = step < box_step ? box_step : step;
+            int r0 = row < box_row ? row : box_row, r1 = row < box_row ? box_row : row;
+            for (int i = s0; i <= s1; i++) {
+                if (!part[i].note) continue;
+                int r = drums ? row_of(list, nlist, instr_at(part, i)) : top - part[i].note;
+                if (r >= r0 && r <= r1) selected[i] = 1;
+            }
+        } else if (drag != DRAG_BOX && editing) {
+            int was_playing = s->part[cur_ch] == GBT_PART_PLAY;
+            silent_if_empty();
+            if (was_playing && s->part[cur_ch] != GBT_PART_PLAY) edit_change();
+        }
         drag = DRAG_NONE;
         edit_done();
     }
@@ -938,6 +1430,218 @@ static void grid(Rect area) {
         int bw = g.w * vis_steps / n, bx = g.x + (g.w - bw) * first_step / (n - vis_steps);
         ui_fill(&ui, rect(g.x, area.y + area.h - 4, g.w, 4), C_PANEL2);
         ui_fill(&ui, rect(bx, area.y + area.h - 4, bw, 4), C_DIM);
+    }
+}
+
+/* ---------------- tables, grooves, kits ---------------- */
+static void tables_page(Rect r) {
+    int h = ui.ch + 6, x = r.x + 8, y = r.y + 6, t = cur_table;
+    ui_fill(&ui, r, C_BG);
+    if (ui_slider(&ui, 20, rect(x, y, 200, h), "Table", &t, 0, GBT_NUM_TABLES - 1, NULL)) { cur_table = t; table_row = -1; }
+    char used[160] = "";
+    for (int i = 0; i < GBT_NUM_INSTR; i++)
+        if (song.instr_name[i][0] && song.instr[i].table == cur_table && strlen(used) + GBT_NAME_LEN + 2 < sizeof used) {
+            if (used[0]) strcat(used, ", ");
+            strcat(used, song.instr_name[i]);
+        }
+    ui_textf(&ui, x + 214, y + 3, C_DIM, used[0] ? "played by %s" : "%s", used[0] ? used : "no instrument plays it (choose it on one, or use the table effect)");
+    y += h + 10;
+    ui_text(&ui, x, y, "A table goes a row on every tick (or step): volume, transpose, effects.", C_DIM);
+    y += ui.ch + 8;
+    GbtTable *tb = &song.tables[cur_table], was = *tb;
+    for (int i = 0; i < GBT_ROWS; i++) {
+        int yy = y + i * (h + 2), v = tb->vol[i] == GBT_NONE ? -1 : tb->vol[i], tr = tb->transpose[i];
+        char shown[16];
+        ui_textf(&ui, x, yy + 3, C_DIM, "%X", i);
+        if (ui_slider(&ui, 100 + i * 2, rect(x + 24, yy, 170, h), "volume", &v, -1, 15, v < 0 ? "-" : NULL)) { edit_begin(); tb->vol[i] = (uint8_t)(v < 0 ? GBT_NONE : v); }
+        snprintf(shown, sizeof shown, "%+d", tr);
+        if (ui_slider(&ui, 101 + i * 2, rect(x + 200, yy, 200, h), "transpose", &tr, -24, 24, shown)) { edit_begin(); tb->transpose[i] = (int8_t)tr; }
+        for (int c = 0; c < 2; c++) {
+            char label[24];
+            fx_text(tb->cmd[c][i], tb->param[c][i], label, sizeof label);
+            if (ui_button(&ui, rect(x + 408 + c * 150, yy, 144, h), label, table_row == i && table_col == c)) { table_row = i; table_col = c; }
+        }
+    }
+    y += GBT_ROWS * (h + 2) + 8;
+    if (table_row >= 0) {
+        char c = tb->cmd[table_col][table_row];
+        uint8_t prm = tb->param[table_col][table_row];
+        ui_textf(&ui, x, y, C_TEXT, "Row %X, effect %d:", table_row, table_col + 1);
+        if (fx_editor(rect(x, y + ui.ch + 6, r.w - 16, r.y + r.h - y), 300, &c, &prm, cur_ch)) {
+            edit_begin();
+            tb->cmd[table_col][table_row] = c;
+            tb->param[table_col][table_row] = prm;
+        }
+    } else ui_text(&ui, x, y, "Click an effect above to change it.", C_DIM);
+    if (memcmp(&was, tb, sizeof was)) edit_change();
+}
+
+static void grooves_page(Rect r) {
+    int h = ui.ch + 6, x = r.x + 8, y = r.y + 6, gsel = cur_groove;
+    ui_fill(&ui, r, C_BG);
+    if (ui_slider(&ui, 21, rect(x, y, 200, h), "Groove", &gsel, 0, GBT_NUM_GROOVES - 1, NULL)) cur_groove = gsel;
+    ui_text(&ui, x + 214, y + 3, cur_groove ? "plays after a groove effect picks it" : "plays from the start", C_DIM);
+    y += h + 10;
+    ui_text(&ui, x, y, "Ticks each step lasts, in turn (6: even). Unequal pairs swing.", C_DIM);
+    y += ui.ch + 12;
+    GbtGroove *gr = &song.grooves[cur_groove], was = *gr;
+    int len = 0, colw = 44, unit = 14;
+    while (len < GBT_ROWS && gr->ticks[len]) len++;
+    Rect box = rect(x, y, GBT_ROWS * colw, 15 * unit + 4);
+    ui_fill(&ui, box, C_PANEL);
+    for (int k = 0; k < GBT_ROWS; k++) {
+        int v = gr->ticks[k], bx = x + k * colw;
+        if (k < len) {
+            ui_fill(&ui, rect(bx + 4, box.y + box.h - v * unit, colw - 8, v * unit), C_ACCENT);
+            ui_textf(&ui, bx + 6, box.y + box.h + 4, C_TEXT, "%d", v);
+        } else if (k == len) ui_text(&ui, bx + 6, box.y + box.h + 4, "+", C_DIM);
+    }
+    if (ui_in(&ui, box) && ui.pressed && !ui.clicked_on) { ui.active = 22; ui.clicked_on = 1; }
+    if (ui.active == 22 && ui.down) {
+        int k = (ui.mx - x) / colw, v = (box.y + box.h - ui.my) / unit + 1;
+        if (v < 0) v = 0;
+        if (v > 15) v = 15;
+        if (k >= 0 && k <= len && k < GBT_ROWS && !(k == 0 && v == 0)) {
+            if (gr->ticks[k] != v) edit_begin();
+            gr->ticks[k] = (uint8_t)v;
+            if (!v) for (int j = k; j < GBT_ROWS; j++) gr->ticks[j] = 0;   /* a 0 ends the cycle */
+        }
+    }
+    y += box.h + ui.ch + 16;
+    static const struct { const char *name; uint8_t t[3]; } PRESET[] = {
+        { "even", { 6 } }, { "swing", { 8, 4 } }, { "light swing", { 7, 5 } }, { "half speed", { 12 } }, { "double speed", { 3 } },
+    };
+    for (int k = 0; k < 5; k++) {
+        int w = bw(PRESET[k].name);
+        if (ui_button(&ui, rect(x, y, w, h), PRESET[k].name, 0)) {
+            edit_begin();
+            memset(gr->ticks, 0, sizeof gr->ticks);
+            for (int j = 0; j < 3 && PRESET[k].t[j]; j++) gr->ticks[j] = PRESET[k].t[j];
+        }
+        x += w + 6;
+    }
+    if (memcmp(&was, gr, sizeof was)) edit_change();
+}
+
+static int kit_nib(const GbtKit *k, int i) { return k->data[i >> 1] >> ((i & 1) ? 0 : 4) & 15; }
+
+static int same_sample(const GbtKit *a, int sa, const GbtKit *b, int sb) {
+    if (a->length[sa] != b->length[sb] || !a->length[sa]) return 0;
+    for (int i = 0; i < a->length[sa]; i++) if (kit_nib(a, a->start[sa] + i) != kit_nib(b, b->start[sb] + i)) return 0;
+    return 1;
+}
+
+static void kits_page(Rect r) {
+    static GbtSong *drums;                           /* the built-in drums, to copy from */
+    static const char *const DRUM[GBT_KIT_BUILTIN_COUNT] = { "kick", "snare", "hat", "open hat", "clap", "low tom", "high tom", "rim" };
+    int h = ui.ch + 6, x = r.x + 8, y = r.y + 6;
+    if (!drums && (drums = malloc(sizeof *drums))) { gbt_song_init(drums); gbt_kit_builtin(drums, 0); }
+    ui_fill(&ui, r, C_BG);
+    for (int k = 0; k < GBT_NUM_KITS; k++) {
+        char label[8];
+        snprintf(label, sizeof label, "kit %d", k);
+        if (ui_button(&ui, rect(x + k * 84, y, 80, h), label, k == cur_kit)) cur_kit = k;
+    }
+    GbtKit *K = &song.kits[cur_kit];
+    int bar = 160, used = K->used * bar / GBT_KIT_SAMPLES;
+    ui_fill(&ui, rect(x + 350, y + 4, bar, h - 8), C_PANEL2);
+    ui_fill(&ui, rect(x + 350, y + 4, used, h - 8), C_ACCENT);
+    ui_textf(&ui, x + 360 + bar, y + 3, C_DIM, "%d.%d of %d.%d s", K->used * 10 / GBT_KIT_RATE / 10, K->used * 10 / GBT_KIT_RATE % 10,
+             GBT_KIT_SAMPLES * 10 / GBT_KIT_RATE / 10, GBT_KIT_SAMPLES * 10 / GBT_KIT_RATE % 10);
+    y += h + 10;
+    int player = GBT_NONE;
+    for (int i = 0; i < GBT_NUM_INSTR && player == GBT_NONE; i++) if (song.instr_name[i][0] && song.instr[i].kit == cur_kit) player = i;
+    if (player == GBT_NONE) {
+        ui_text(&ui, x, y + 3, "No instrument plays this kit.", C_DIM);
+        if (ui_button(&ui, rect(x + 360, y, bw("make one"), h), "make one", 0)) {
+            int i = 0;
+            while (i < GBT_NUM_INSTR && (song.instr_name[i][0] || instr_used(i))) i++;
+            if (i == GBT_NUM_INSTR) say("there are %d instruments already", GBT_NUM_INSTR);
+            else {
+                static GbtSong blank;
+                edit_begin();
+                gbt_song_init(&blank);
+                song.instr[i] = blank.instr[0];
+                song.instr[i].kit = (uint8_t)cur_kit;
+                unique(song.instr_name[i], "drums", instr_named);
+                song.instr_home[i] = GBT_WAV + 1;
+                song.instr_note[i] = 0;
+                cur_instr[GBT_WAV] = i;
+                edit_change();
+                edit_done();
+            }
+        }
+    } else ui_textf(&ui, x, y + 3, C_DIM, "%s plays it on the wave channel: note C3 plays the first sample, C#3 the next...", song.instr_name[player]);
+    y += h + 10;
+    for (int sl = 0; sl < GBT_KIT_SLOTS; sl++) {
+        int yy = y + sl * (h + 2);
+        char note[8], what[200], label[220];
+        note_text(GBT_KIT_NOTE(sl), note, sizeof note);
+        if (!K->length[sl]) snprintf(what, sizeof what, "-");
+        else {
+            int d = 0;
+            while (drums && d < GBT_KIT_BUILTIN_COUNT && !same_sample(K, sl, &drums->kits[0], d)) d++;
+            int ms = K->length[sl] * 1000 / GBT_KIT_RATE;
+            if (drums && d < GBT_KIT_BUILTIN_COUNT) snprintf(what, sizeof what, "%d ms, the built-in %s", ms, DRUM[d]);
+            else if (K->say[sl][0]) snprintf(what, sizeof what, "%d ms, says \"%s\"", ms, K->say[sl]);
+            else if (K->link[sl][0]) {
+                const char *a = strrchr(K->link[sl], '/'), *b = strrchr(K->link[sl], '\\');
+                if (b > a) a = b;
+                snprintf(what, sizeof what, "%d ms, from %s", ms, a ? a + 1 : K->link[sl]);
+            } else snprintf(what, sizeof what, "%d ms", ms);
+        }
+        snprintf(label, sizeof label, "%-4s %-3s  %s", note, K->name[sl], what);
+        Rect row = rect(x, yy, r.w - 90, h);
+        int on = sl == cur_slot;
+        ui_fill(&ui, row, on ? C_ON : ui_in(&ui, row) ? C_HOVER : C_BUTTON);
+        ui_text(&ui, x + 6, yy + 3, label, on ? 0xffffff : K->length[sl] ? C_TEXT : C_DIM);
+        if (ui_in(&ui, row) && ui.pressed && !ui.clicked_on) { cur_slot = sl; ui.clicked_on = 1; }
+        if (K->length[sl] && ui_button(&ui, rect(x + r.w - 84, yy, 66, h), "play", 0)) {
+            if (player == GBT_NONE) say("make an instrument for this kit first");
+            else preview_on(GBT_WAV, GBT_KIT_NOTE(sl), player);
+        }
+    }
+    y += GBT_KIT_SLOTS * (h + 2) + 10;
+    char note[8];
+    note_text(GBT_KIT_NOTE(cur_slot), note, sizeof note);
+    ui_textf(&ui, x, y + 3, C_TEXT, "%s:", note);
+    int bx = x + 70;
+    for (int d = 0; d < GBT_KIT_BUILTIN_COUNT; d++) {
+        int w = bw(DRUM[d]);
+        if (bx + w > r.x + r.w) { bx = x + 70; y += h + 4; }
+        if (ui_button(&ui, rect(bx, y, w, h), DRUM[d], 0) && drums) {
+            edit_begin();
+            if (gbt_kit_copy(&song, cur_kit, cur_slot, &drums->kits[0], d)) say("kit %d is full", cur_kit);
+            edit_change();
+            edit_done();
+            if (player != GBT_NONE) preview_on(GBT_WAV, GBT_KIT_NOTE(cur_slot), player);
+        }
+        bx += w + 4;
+    }
+    y += h + 6;
+    bx = x + 70;
+    if (ui_button(&ui, rect(bx, y, bw("load .wav"), h), "load .wav", 0)) wav_dialog();
+    bx += bw("load .wav") + 4;
+    if (ui_button(&ui, rect(bx, y, bw("say..."), h), "say...", 0)) start_entry(ENTRY_SAY, K->say[cur_slot]);
+    bx += bw("say...") + 4;
+    ui_slider(&ui, 23, rect(bx, y, 170, h), "pitch", &say_pitch, 60, 300, NULL);
+    bx += 176;
+    if (ui_button(&ui, rect(bx, y, bw("name"), h), "name", 0)) start_entry(ENTRY_SLOT, K->name[cur_slot]);
+    bx += bw("name") + 4;
+    if (ui_button(&ui, rect(bx, y, bw("remove"), h), "remove", 0) && K->length[cur_slot]) {
+        edit_begin();
+        gbt_kit_remove(&song, cur_kit, cur_slot);
+        edit_change();
+        edit_done();
+    }
+}
+
+static void page_tabs(int x, int y) {
+    static const char *const PAGE[4] = { "Notes", "Tables", "Grooves", "Kits" };
+    int h = ui.ch + 8;
+    for (int k = 0; k < 4; k++) {
+        if (ui_button(&ui, rect(x, y, bw(PAGE[k]) + 10, h), PAGE[k], page == k)) page = k;
+        x += bw(PAGE[k]) + 14;
     }
 }
 
@@ -979,7 +1683,8 @@ static void section_tools(int x, int y) {
 }
 
 static void entry_box(void) {
-    static const char *const ASK[] = { "", "Section name:", "Instrument name:", "Save as (file):" };
+    static const char *const ASK[] = { "", "Section name:", "Instrument name:", "Save as (file):", "Open (file):",
+                                       "Load a .wav (file):", "Words to say (English, or phonemes):", "Sample name (3 letters):" };
     int w = 640, h = 3 * ui.ch + 30;
     Rect r = rect((W - w) / 2, (H - h) / 2, w, h);
     ui_fill(&ui, rect(0, 0, W, H), 0x0c0d10);
@@ -1008,14 +1713,30 @@ static void draw(SDL_Window *w) {
     int y = top + ui.ch + 26, side = 200, right = 330;
     section_list(rect(0, y, side, H - y - ui.ch - 8));
     instrument_panel(rect(W - right, y, right, H - y - ui.ch - 8));
-    int cx = side + 10, cw = W - side - right - 20;
-    channel_tabs(cx, y + 6, cw);
-    section_tools(cx, y + ui.ch + 22);
-    grid(rect(cx, y + 2 * ui.ch + 40, cw, H - (y + 2 * ui.ch + 40) - ui.ch - 14));
+    int cx = side + 10, cw = W - side - right - 20, bottom = H - ui.ch - 14;
+    page_tabs(cx, y + 6);
+    y += ui.ch + 20;
+    if (page == PAGE_NOTES) {
+        int fxh = 3 * (ui.ch + 10) + ui.ch + 14;
+        channel_tabs(cx, y + 2, cw);
+        section_tools(cx, y + ui.ch + 18);
+        y += 2 * ui.ch + 36;
+        grid(rect(cx, y, cw, bottom - y - fxh - 6));
+        Rect fr = rect(cx, bottom - fxh, cw, fxh);
+        ui_clip(&ui, &fr);
+        fx_strip(fr);
+    } else {
+        Rect pr = rect(cx, y, cw, bottom - y);
+        ui_clip(&ui, &pr);
+        if (page == PAGE_TABLES) tables_page(pr);
+        else if (page == PAGE_GROOVES) grooves_page(pr);
+        else kits_page(pr);
+    }
+    ui_clip(&ui, NULL);
     /* status line */
     ui_fill(&ui, rect(0, H - ui.ch - 8, W, ui.ch + 8), C_PANEL2);
     if (msg[0] && SDL_GetTicks() < msg_until) ui_text(&ui, 8, H - ui.ch - 3, msg, C_WARN);
-    else ui_textf(&ui, 8, H - ui.ch - 3, C_DIM, "space play/stop   enter loop   1-4 channel   z..m try notes (octave %d, - =)   ctrl+z undo   ctrl+s save", octave);
+    else ui_textf(&ui, 8, H - ui.ch - 3, C_DIM, "space play/stop   enter loop   1-4 channel   z..m try notes (octave %d, - =)   shift+drag choose   arrows move", octave);
     if (entry) entry_box();
 }
 
@@ -1036,10 +1757,27 @@ static void key(SDL_Window *w, const SDL_KeyboardEvent *k, int *quit) {
     if (ctrl) {
         if (c == SDLK_z) undo_redo(shift);
         else if (c == SDLK_y) undo_redo(1);
-        else if (c == SDLK_s && (shift || !path[0])) start_entry(ENTRY_SAVE, path[0] ? path : "song.s8");
+        else if (c == SDLK_s && (shift || !path[0])) save_dialog();
         else if (c == SDLK_s) save_to(path);
+        else if (c == SDLK_o && may_discard(w)) open_dialog();
         else if (c == SDLK_n && may_discard(w)) { open_text(STARTER); say("a new song"); }
         else if (c == SDLK_q && may_discard(w)) *quit = 1;
+        else if (page != PAGE_NOTES) return;
+        else if (c == SDLK_a) select_all();
+        else if (c == SDLK_c) { int lo = copy_selected(); if (lo >= 0) say("copied %d notes", nnclip); }
+        else if (c == SDLK_v) {
+            int t0 = hover_step;
+            if (t0 < 0) { t0 = first_step; for (int i = part_steps() - 1; i >= 0; i--) if (selected[i]) { t0 = i + 1; break; } }
+            paste_at(t0);
+        } else if (c == SDLK_d) duplicate();
+        return;
+    }
+    if (c == SDLK_TAB) { page = (page + 1) % 4; return; }
+    int notes = page == PAGE_NOTES, chosen = notes && sel_count();
+    if (chosen && (c == SDLK_LEFT || c == SDLK_RIGHT || c == SDLK_UP || c == SDLK_DOWN)) {
+        int by = c == SDLK_LEFT || c == SDLK_DOWN ? -1 : 1;
+        if (c == SDLK_LEFT || c == SDLK_RIGHT) nudge(by * (shift ? STEPS : 1), 0);
+        else nudge(0, cur_ch == GBT_NOI ? -by : by * (shift ? 12 : 1));
         return;
     }
     if (k->repeat) return;
@@ -1053,8 +1791,8 @@ static void key(SDL_Window *w, const SDL_KeyboardEvent *k, int *quit) {
     switch (c) {
     case SDLK_SPACE: if (st.playing) stop(); else play_song(); break;
     case SDLK_RETURN: case SDLK_KP_ENTER: if (st.playing && looping) stop(); else play_loop(); break;
-    case SDLK_ESCAPE: stop(); break;
-    case SDLK_1: case SDLK_2: case SDLK_3: case SDLK_4: cur_ch = (int)(c - SDLK_1); break;
+    case SDLK_ESCAPE: if (chosen) memset(selected, 0, sizeof selected); else stop(); break;
+    case SDLK_1: case SDLK_2: case SDLK_3: case SDLK_4: cur_ch = (int)(c - SDLK_1); page = PAGE_NOTES; break;
     case SDLK_MINUS: if (octave > 1) octave--; break;
     case SDLK_EQUALS: if (octave < 8) octave++; break;
     case SDLK_LEFT: first_step -= STEPS; break;
@@ -1063,7 +1801,10 @@ static void key(SDL_Window *w, const SDL_KeyboardEvent *k, int *quit) {
     case SDLK_DOWN: top_note[cur_ch] -= 12; break;
     case SDLK_PAGEUP: if (cur_sec > 0) cur_sec--; break;
     case SDLK_PAGEDOWN: if (cur_sec + 1 < arr.nsec) cur_sec++; break;
-    case SDLK_DELETE: {
+    case SDLK_DELETE: case SDLK_BACKSPACE: {
+        if (!notes) break;
+        if (chosen) { delete_selected(); break; }
+        if (c == SDLK_BACKSPACE) break;
         GbtSection *s = sec();
         edit_begin();
         s->part[cur_ch] = GBT_PART_SILENT;
@@ -1073,6 +1814,108 @@ static void key(SDL_Window *w, const SDL_KeyboardEvent *k, int *quit) {
         break;
     }
     }
+}
+
+/* ---------------- --selftest SONG: editing without a window ---------------- */
+static int16_t *render_now(int *frames) {
+    int16_t *pcm = NULL;
+    rebuild();
+    *frames = gbt_render_song(&song, 22050, GB_MODEL_DMG, 1, 0xF, &pcm);
+    return pcm;
+}
+
+static int sounds_as(const int16_t *a, int na) {
+    int nb;
+    int16_t *b = render_now(&nb);
+    int same = na > 0 && na == nb && !memcmp(a, b, (size_t)na * 4);
+    free(b);
+    return same;
+}
+
+static int selftest(const char *file, const char *tmp) {
+    int fails = 0, n0;
+#define EXPECT(c, what) do { if (!(c)) { fprintf(stderr, "studio selftest: %s\n", what); fails++; } } while (0)
+    gbt_arr_init(&arr);
+    if (open_file(file)) { fprintf(stderr, "%s\n", msg); return 1; }
+    int16_t *orig = render_now(&n0);
+    static GbtStep before[GBT_SECTION_STEPS];
+
+    cur_ch = GBT_PU1;
+    memcpy(before, sec()->step[cur_ch], sizeof before);
+    select_all();
+    int count = sel_count();
+    EXPECT(count > 4, "choosing all the notes");
+    nudge(0, 12);
+    int up = 1;
+    for (int i = 0; i < part_steps(); i++) if (before[i].note && sec()->step[cur_ch][i].note != before[i].note + 12) up = 0;
+    EXPECT(up && sel_count() == count, "an octave up, still chosen");
+    undo_redo(0);
+    EXPECT(!memcmp(before, sec()->step[cur_ch], sizeof before) && sounds_as(orig, n0), "undo");
+    select_all();
+    nudge(1, 0);
+    nudge(-1, 0);
+    EXPECT(sounds_as(orig, n0), "a step on and back");
+    select_all();
+    EXPECT(copy_selected() >= 0 && nnclip == count, "copy");
+    delete_selected();
+    EXPECT(sel_count() == 0 && sec()->part[cur_ch] == GBT_PART_SILENT, "deleting them all leaves the channel silent");
+    paste_at(0);
+    EXPECT(sel_count() == count && sounds_as(orig, n0), "paste puts them back");
+    undo_redo(0);
+    undo_redo(0);
+    EXPECT(sounds_as(orig, n0), "undo twice");
+    undo_redo(1);
+    EXPECT(sec()->part[cur_ch] == GBT_PART_SILENT, "redo");
+    undo_redo(0);
+
+    cur_ch = GBT_NOI;                                  /* drums: the first hit a row down, and back */
+    select_all();
+    for (int i = 0, first = 1; i < part_steps(); i++) if (selected[i] && sec()->step[cur_ch][i].note) { selected[i] = (uint8_t)first; first = 0; }
+    EXPECT(sel_count() == 1, "one drum hit");
+    nudge(0, 1);
+    EXPECT(!sounds_as(orig, n0), "a drum hit on another row sounds different");
+    nudge(0, -1);
+    EXPECT(sounds_as(orig, n0), "and back");
+    undo_redo(0);
+    undo_redo(0);
+    EXPECT(sounds_as(orig, n0), "undo, drums");
+
+    cur_ch = GBT_PU2;                                  /* an effect on the chosen notes */
+    select_all();
+    {
+        GbtStep *part = sec()->step[cur_ch];
+        edit_begin();
+        for (int i = 0; i < part_steps(); i++) if (selected[i] && part[i].note) { part[i].cmd = 'V'; part[i].param = 0x42; }
+        edit_change();
+        edit_done();
+        EXPECT(!sounds_as(orig, n0), "vibrato changes the sound");
+        undo_redo(0);
+    }
+
+    /* kits: a built-in drum in a slot, saved and read back */
+    GbtSong *drums = malloc(sizeof *drums);
+    gbt_song_init(drums);
+    gbt_kit_builtin(drums, 0);
+    edit_begin();
+    EXPECT(gbt_kit_copy(&song, 2, 4, &drums->kits[0], GBT_KIT_CLAP) == 0, "a clap into kit 2");
+    edit_change();
+    edit_done();
+    free(drums);
+    EXPECT(save_to(tmp) == 0, "saving");
+    GbtSong *back = malloc(sizeof *back);
+    char err[200];
+    EXPECT(back && !gbt_song_load(back, tmp, err, sizeof err) && back->kits[2].length[4] == song.kits[2].length[4]
+           && !memcmp(back->kits[2].name[4], "CLP", 3), "the clap read back");
+    FILE *f = fopen(tmp, "rb");
+    char text[1 << 16] = "";
+    if (f) { size_t got = fread(text, 1, sizeof text - 1, f); text[got] = 0; fclose(f); }
+    EXPECT(strstr(text, "builtin clap") != NULL, "written as builtin clap");
+    free(back);
+    free(orig);
+    remove(tmp);
+    printf("studio selftest: %s\n", fails ? "FAILED" : "ok");
+    return fails != 0;
+#undef EXPECT
 }
 
 /* the notes in view: scroll the piano roll to them */
@@ -1091,6 +1934,7 @@ int main(int argc, char **argv) {
                                                          saves the picture and quits; --resave
                                                          FILE.s8 opens the song, saves it there, quits */
     int shot_ch = 0;
+    const char *shot_sel = NULL, *self = NULL;           /* --selftest TMP.s8 SONG: edit SONG, check, quit */                         /* --select all: choose every note */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             printf("usage: studio [song.s8]\n");
@@ -1098,10 +1942,14 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) { shot = argv[++i]; continue; }
         if (!strcmp(argv[i], "--resave") && i + 1 < argc) { resave = argv[++i]; continue; }
+        if (!strcmp(argv[i], "--selftest") && i + 1 < argc) { self = argv[++i]; continue; }
         if (!strcmp(argv[i], "--channel") && i + 1 < argc) { shot_ch = atoi(argv[++i]) - 1; continue; }
+        if (!strcmp(argv[i], "--page") && i + 1 < argc) { page = atoi(argv[++i]); continue; }
+        if (!strcmp(argv[i], "--select") && i + 1 < argc) { shot_sel = argv[++i]; continue; }
         file = argv[i];
     }
     SDL_SetMainReady();
+    if (self && file) return selftest(file, self);
     if (resave) {                                 /* no window, no sound */
         gbt_arr_init(&arr);
         if (!file || open_file(file)) { fprintf(stderr, "%s\n", msg); return 1; }
@@ -1117,6 +1965,7 @@ int main(int argc, char **argv) {
     if (!ren && win) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren || ui_init(&ui, ren, 2)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_SetWindowMinimumSize(win, 1100, 640);
+    window = win;
     SDL_StopTextInput();
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
 
@@ -1134,6 +1983,8 @@ int main(int argc, char **argv) {
     }
     find_notes();
     if (shot_ch >= 0 && shot_ch < GBT_CHANNELS) cur_ch = shot_ch;
+    if (page < 0 || page > PAGE_KITS) page = 0;
+    if (shot_sel) select_all();
 
     int quit = 0, frames = 0;
     while (!quit) {

@@ -51,5 +51,10 @@ int  ui_button(Ui *ui, Rect r, const char *label, int on);
    value's text, or NULL for the number. id: unique, not 0. */
 int  ui_slider(Ui *ui, int id, Rect r, const char *label, int *v, int lo, int hi, const char *shown);
 
+/* studio_os.c: the system's dialog to open (save = 0) or save a file with
+ * the extension ext ("s8"), starting at `start` (may be NULL). 0 and the
+ * path in out; -1 if cancelled; -2 if there is no dialog to show. */
+int  os_file_dialog(SDL_Window *w, int save, const char *ext, const char *start, char *out, int size);
+
 static inline Rect rect(int x, int y, int w, int h) { Rect r = { x, y, w, h }; return r; }
 #endif

@@ -128,13 +128,26 @@ a right click takes it away. The noise channel is a drum grid: a row for each
 of its instruments. The same bars in two sections, or the same a few notes
 higher, are stored once.
 
+Click a note to choose it (ctrl+click: one more, shift+drag: all in a box)
+and drag it to move it; dragging its last step makes it longer or shorter.
+The arrows move the chosen notes (shift: by an octave or a bar), `delete`
+removes them, `ctrl+c` / `ctrl+v` copy and paste them where the mouse is, and
+`ctrl+d` copies them right after themselves. Under the notes you give the
+chosen ones an effect: chord, vibrato, slide, bend, retrigger, cut, delay
+and the rest, each with its values named.
+
 The right side sets the chosen instrument: volume, fade (or swell), duty,
-pitch for drums, the wave's shape, pan. `space` plays the song from the place
-chosen along the top, `enter` loops the section, `z s x d c v...` try the
-instrument; `ctrl+z` / `ctrl+y` undo and redo, `ctrl+s` saves (format 2,
-[`docs/FORMAT.md`](docs/FORMAT.md)). Tables, grooves, effects and kits made in
-the editor or by hand stay as they are; songs that don't fit sections (made
-in the editor with chains in unusual places) open in `./editor`.
+pitch for drums, the wave's shape or a drum kit, a table, pan. The other
+pages edit **tables** (a volume, a transpose and effects a tick or a step at
+a time), **grooves** (how long each step lasts: swing) and **kits** (drum
+samples for the wave channel: the built-in ones, a `.wav`, or words to say).
+
+`space` plays the song from the place chosen along the top, `enter` loops
+the section, `z s x d c v...` try the instrument; `ctrl+z` / `ctrl+y` undo
+and redo, `ctrl+o` opens and `ctrl+s` saves (format 2,
+[`docs/FORMAT.md`](docs/FORMAT.md)) with the system's file dialogs (zenity or
+kdialog on Linux). Songs that don't fit sections (made in the editor with
+chains in unusual places) open in `./editor`.
 
 ## Tracker editor (`./editor`)
 

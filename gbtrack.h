@@ -217,6 +217,9 @@ void gbt_kit_remove(GbtSong *s, int kit, int slot);
 void gbt_kit_compact(GbtSong *s, int kit);
 /* Fill slots 0-7 with synthesised drums (GBT_KIT_KICK ...). */
 void gbt_kit_builtin(GbtSong *s, int kit);
+/* Copy one slot (sample, name, words, link) from another kit, which may be
+ * in another song, replacing the slot. Returns 0, or -1 if the kit is full. */
+int  gbt_kit_copy(GbtSong *s, int kit, int slot, const GbtKit *from, int from_slot);
 
 /* ---------------- song files (.s8 text) ----------------
  * Format 1 (gbtsong.c) lists chains and phrases by number; format 2

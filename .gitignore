@@ -28,6 +28,7 @@ web/first_song.s8
 node_modules/
 /gb
 tests/gb_test
+tests/studio_selftest.s8
 # saved games
 *.sav
 *.state

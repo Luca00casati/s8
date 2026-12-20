@@ -39,7 +39,7 @@ static const char *ALL_HDR[] = { "gbvideo.h", "gbapu.h", "gbtrack.h", "midi.h", 
 /* the terminal layer (terminal programs with sound) and the editors' other files */
 static const char *TERM_SRC[] = { "term.c" };
 static const char *EDITOR_SRC[] = { "edit.c", "draw.c" };
-static const char *STUDIO_SRC[] = { "studio_ui.c", "font.h", "studio.h" };
+static const char *STUDIO_SRC[] = { "studio_ui.c", "studio_os.c", "font.h", "studio.h" };
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #define DEFAULT_CC  "cl"
@@ -267,7 +267,7 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     if (term) cmd_append(cmd, TERM_SRC[0]);
     if (kind & P_EDITOR)
         for (size_t i = 0; i < ARRAY_LEN(EDITOR_SRC); i++) cmd_append(cmd, EDITOR_SRC[i]);
-    if (kind & P_STUDIO) cmd_append(cmd, STUDIO_SRC[0]);
+    if (kind & P_STUDIO) cmd_append(cmd, STUDIO_SRC[0], STUDIO_SRC[1]);
     if (tracker) cmd_append(cmd, "s8audio.c");
     if (demo) cmd_append(cmd, obj_of("demo.c"));
     cmd_append(cmd, LIB);
@@ -279,6 +279,7 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     else if (window) cmd_append(cmd, "-mwindows");
     if (sdl) append_sdl2(cmd, flags, true);
     if (tracker && windows()) cmd_append(cmd, msvc() ? "winmm.lib" : "-lwinmm");          /* MIDI input */
+    if ((kind & P_STUDIO) && windows()) cmd_append(cmd, msvc() ? "comdlg32.lib" : "-lcomdlg32");   /* file dialogs */
     if (tracker && !windows()) cmd_append(cmd, "-lpthread");                              /* its thread */
 #ifdef __APPLE__
     if (tracker) cmd_append(cmd, "-framework", "CoreMIDI", "-framework", "CoreFoundation");
@@ -286,7 +287,7 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     return cmd_run(cmd);
 }
 
-/* the game player, if SDL2 is there; gb_test includes gb.c *//* the game player, if SDL2 is there; gb_test includes gb.c */
+/* the game player, if SDL2 is there; gb_test includes gb.c */
 static bool build_gb(Cmd *cmd, const char *out, const char *src, bool *built) {
     const char *flags = sdl2(cmd), *extra[] = { LIB, "gb.c", "palettes.h" };
     *built = flags != NULL;
@@ -339,7 +340,12 @@ static bool run_tests(Cmd *cmd) {
     run_prog(cmd, "./tests/run_accuracy"); if (!cmd_run(cmd)) return false;
     run_prog(cmd, "./tests/cxx_check");    if (!cmd_run(cmd)) return false;
     if (!have_gb) return true;
-    run_prog(cmd, "./tests/gb_test");      return cmd_run(cmd);
+    run_prog(cmd, "./tests/gb_test");      if (!cmd_run(cmd)) return false;
+    /* the studio's editing (choosing, moving, pasting notes, kits), without a window */
+    if (!link_prog(cmd, "studio", "studio.c", P_STUDIO)) return false;
+    run_prog(cmd, "./studio");
+    cmd_append(cmd, "examples/first_song.s8", "--selftest", "tests/studio_selftest.s8");
+    return cmd_run(cmd);
 }
 
 /* ---------------- install ---------------- */

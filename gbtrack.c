@@ -283,6 +283,27 @@ void gbt_kit_name(GbtSong *s, int kit, int slot, const char *name) {
     }
 }
 
+int gbt_kit_copy(GbtSong *s, int kit, int slot, const GbtKit *from, int from_slot) {
+    if (kit < 0 || kit >= GBT_NUM_KITS || slot < 0 || slot >= GBT_KIT_SLOTS ||
+        from_slot < 0 || from_slot >= GBT_KIT_SLOTS || from == &s->kits[kit]) return -1;
+    GbtKit *k = &s->kits[kit];
+    int n = from->length[from_slot];
+    gbt_kit_remove(s, kit, slot);                 /* reclaim the old sample */
+    if (k->used + n > GBT_KIT_SAMPLES) return -1;
+    for (int i = 0; i < n; i++) {
+        int v = kit_nibble(from, from->start[from_slot] + i), at = k->used + i;
+        uint8_t *b = &k->data[at >> 1];
+        *b = (at & 1) ? (uint8_t)((*b & 0xF0) | v) : (uint8_t)((*b & 0x0F) | v << 4);
+    }
+    k->start[slot] = n ? k->used : 0;
+    k->length[slot] = (uint16_t)n;
+    k->used = (uint16_t)(k->used + n);
+    memcpy(k->name[slot], from->name[from_slot], sizeof k->name[slot]);
+    memcpy(k->say[slot], from->say[from_slot], GBT_SAY_LEN);
+    memcpy(k->link[slot], from->link[from_slot], GBT_LINK_LEN);
+    return 0;
+}
+
 int gbt_kit_sample(GbtSong *s, int kit, int slot, const int16_t *pcm, int len, int rate) {
     if (kit < 0 || kit >= GBT_NUM_KITS || slot < 0 || slot >= GBT_KIT_SLOTS ||
         !pcm || len <= 0 || rate <= 0) return -1;
