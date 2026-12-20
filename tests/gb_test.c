@@ -1,15 +1,46 @@
 /* tests/gb_test.c - ./gb itself, with no display or sound card: a made-up
  * game, key presses and a virtual controller. */
+#include <SDL.h>
+static int heard(SDL_AudioDeviceID dev, const void *sound, Uint32 size);
+static Uint32 waiting(SDL_AudioDeviceID dev);
+#define SDL_QueueAudio heard
+#define SDL_GetQueuedAudioSize waiting
+#undef main
 #define main gb_main
 #include "../gb.c"
+#include "../inflate.h"
 #undef main
+#undef SDL_QueueAudio
+#undef SDL_GetQueuedAudioSize
+
+/* the sound that ./gb plays: how much, and its waves */
+static int listening, samples, waves, last_sample;
+static int heard(SDL_AudioDeviceID dev, const void *sound, Uint32 size) {
+    const int16_t *s = (const int16_t *)sound;
+    for (Uint32 i = 0; i < size / 4 && listening; i++) {
+        int v = s[2 * i];
+        samples++;
+        waves += last_sample < 0 && v >= 0;
+        last_sample = v;
+    }
+    return listening ? 0 : SDL_QueueAudio(dev, sound, size);
+}
+/* while listening, a sound card that plays in real time */
+static uint64_t listen_from;
+static Uint32 waiting(SDL_AudioDeviceID dev) {
+    if (!listening) return SDL_GetQueuedAudioSize(dev);
+    double played = (double)(SDL_GetPerformanceCounter() - listen_from) / (double)SDL_GetPerformanceFrequency() * RATE;
+    return played < samples ? (Uint32)(samples - played) * 4 : 0;
+}
 
 static int checks, failures;
 #define CHECK(ok, ...) do { checks++; if (!(ok)) { failures++; printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-/* copies the buttons to C000 (pad) and C001 (A, B...), and adds 1 to the battery RAM */
+/* plays a tone of 1024 Hz, copies the buttons to C000 (pad) and C001 (A, B...), and adds 1 to the battery RAM */
 static const uint8_t GAME[] = {
     0x3E,0x0A, 0xEA,0x00,0x00,                                 /* RAM on */
+    0x3E,0x80, 0xE0,0x26, 0x3E,0x77, 0xE0,0x24, 0x3E,0xFF, 0xE0,0x25,
+    0x3E,0xF0, 0xE0,0x12, 0x3E,0x80, 0xE0,0x13, 0x3E,0x87, 0xE0,0x14,
     0x21,0x00,0xA0, 0x34,                                      /* INC (A000) */
     0x3E,0x20, 0xE0,0x00, 0xF0,0x00, 0xEA,0x00,0xC0,
     0x3E,0x10, 0xE0,0x00, 0xF0,0x00, 0xEA,0x01,0xC0,
@@ -82,17 +113,46 @@ int main(int argc, char **argv) {
     press(SDL_SCANCODE_P, SDLK_p, 1); events(); CHECK(!paused, "and goes on");
     show();
 
+    press(SDL_SCANCODE_F11, SDLK_F11, 1); events(); CHECK(is_full(), "F11: full screen");
+    press(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, 1); events(); CHECK(!is_full() && !quit, "Esc leaves it");
+    SDL_Event click;
+    memset(&click, 0, sizeof click);
+    click.type = SDL_MOUSEBUTTONDOWN; click.button.button = SDL_BUTTON_LEFT; click.button.clicks = 2;
+    SDL_PushEvent(&click); events(); CHECK(is_full(), "a double click: full screen");
+    SDL_PushEvent(&click); events(); CHECK(!is_full(), "and back");
+    press(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, 1); events(); CHECK(quit, "Esc in a window quits");
+    quit = 0;
+
+    /* a screenshot: read back, it's the picture */
+    static uint8_t file[80000];
+    uint8_t *lines = NULL;
+    size_t n_file = 0, n_lines = 0;
+    const char *shot = "tests_tmp.png";
+    for (int i = 0; i < GB_SCREEN_W * GB_SCREEN_H; i++) pixels[i] = 0xFF000000u | (uint32_t)i * 725;
+    CHECK(save_png(shot) == 0 && (f = fopen(shot, "rb")), "a screenshot is saved");
+    if (f) { n_file = fread(file, 1, sizeof file, f); fclose(f); }
+    CHECK(n_file > 100 && !memcmp(file + 1, "PNG", 3) && !memcmp(file + 37, "IDAT", 4), "it's a .png");
+    CHECK(inflate_raw(file + 43, n_file - 43 - 20, &lines, &n_lines, 1 << 20) == 0 && n_lines == GB_SCREEN_H * 481, "of %d bytes", (int)n_lines);
+    int same = lines != NULL;
+    for (int i = 0; i < GB_SCREEN_W * GB_SCREEN_H && same; i++) {
+        const uint8_t *p = lines + i / GB_SCREEN_W * 481 + 1 + i % GB_SCREEN_W * 3;
+        same = (pixels[i] & 0xFFFFFF) == ((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2]);
+    }
+    CHECK(same, "with the same colours");
+    free(lines);
+    if (!getenv("KEEP_PNG")) remove(shot);
+
     /* save states */
     uint64_t then;
-    press(SDL_SCANCODE_F8, SDLK_F8, 1); events();
+    press(SDL_SCANCODE_L, SDLK_l, 1); events();
     CHECK(strstr(SDL_GetWindowTitle(window), "no saved state"), "title: %s", SDL_GetWindowTitle(window));
-    press(SDL_SCANCODE_F5, SDLK_F5, 1); events(); then = sys.real_clock;
+    press(SDL_SCANCODE_S, SDLK_s, 1); events(); then = sys.real_clock;
     CHECK(!strcmp(SDL_GetWindowTitle(window), "S8 TEST - state saved"), "title: %s", SDL_GetWindowTitle(window));
     for (int i = 0; i < 20; i++) run_frame(0);
     uint64_t later = sys.real_clock;
     paused = 1;
-    press(SDL_SCANCODE_F8, SDLK_F8, 1); events();
-    CHECK(sys.real_clock == then && !paused, "F8 goes back to it");
+    press(SDL_SCANCODE_L, SDLK_l, 1); events();
+    CHECK(sys.real_clock == then && !paused, "L goes back to it");
     CHECK(gb_rewind_pop(&history, &sys) == 1 && sys.real_clock == later, "and rewinding undoes that");
     notice_at -= 3000; show();
     CHECK(!strcmp(SDL_GetWindowTitle(window), "S8 TEST"), "the notice goes away");
@@ -122,6 +182,17 @@ int main(int argc, char **argv) {
             SDL_JoystickSetVirtualButton(j, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 1);
             seen();
             CHECK(fast, "right shoulder: fast");
+            /* fast, the sound goes on: as much as in real time, at its own pitch
+               (where two pieces meet, both are heard for 5 ms: up to 5 waves more) */
+            uint64_t began = sys.real_clock;
+            audio = 1; listening = 1; listen_from = SDL_GetPerformanceCounter();
+            main_loop(500);
+            double took = (double)(SDL_GetPerformanceCounter() - listen_from) / (double)SDL_GetPerformanceFrequency();
+            audio = 0; listening = 0;
+            double ran = (double)(sys.real_clock - began) / GB_CPU_HZ, played = (double)samples / RATE;
+            CHECK(ran > took * 2 && ran < took * 4.2, "fast: %.1f times the speed, want 4", ran / took);
+            CHECK(samples > 0 && played < took + 0.2 && (played > took * 0.9 || played > ran * 0.9), "fast: %.2f s of sound in %.2f s", played, took);
+            CHECK(waves > 974 * played && waves < 1200 * played, "fast: a tone of %.0f Hz, want 1024", waves / played);
             SDL_JoystickSetVirtualButton(j, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 0);
             for (int i = 0; i < 60; i++) seen();
             uint64_t now = sys.real_clock;

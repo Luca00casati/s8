@@ -180,11 +180,15 @@ async function main() {
       return v;
     };
     const white = v => v.c === 255, gray = v => v.c === 173, black = v => v.c === 0;
-    const fakePad = p => page.evaluate(p => { navigator.getGamepads = () => p ? [{ connected: true, mapping: p.mapping, axes: p.axes || [0, 0],
+    const fakePad = p => page.evaluate(p => { navigator.getGamepads = () => p ? [{ connected: true, id: "pad " + p.mapping, index: 0, mapping: p.mapping, axes: p.axes || [0, 0],
       buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: p.on.includes(i), value: p.on.includes(i) ? 1 : 0 })) }] : []; }, p);
     await choose("tiny.gb", tinyGame());
     await screen("a game starts", v => v.shown && v.title === "TINY GAME" && v.playing && white(v));
     await until("with sound", s => s.peak > 0.02 && !s.shown);
+    await page.keyboard.down("f");
+    await new Promise(r => setTimeout(r, 500));            // what was played before is over
+    await until("fast, too", s => s.peak > 0.02);
+    await page.keyboard.up("f");
     await page.keyboard.down("x");
     await screen("X is A", black);
     await page.keyboard.up("x");
@@ -201,10 +205,69 @@ async function main() {
     await screen("S saves the state", v => v.note === "State saved.");
     await page.keyboard.press("Enter");
     await screen("Start", gray);
+    await new Promise(r => setTimeout(r, 500));
+    await page.keyboard.down("r");
+    await screen("R rewinds to before it", white);
+    await page.keyboard.up("r");
+    await page.keyboard.press("Enter");
+    await screen("Start again", gray);
     await page.keyboard.press("l");
     await screen("L loads the state", v => white(v) && v.note === "State loaded.");
     await page.keyboard.press("p");
     await screen("P pauses", v => !v.playing);
+    await fakePad({ mapping: "standard", on: [9] });
+    await screen("Start on a controller goes on", v => v.playing);
+    await fakePad(null);
+    await screen("and is Start in the game", gray);
+    await page.keyboard.press("l");
+    await screen("back to the state", white);
+    await page.keyboard.press("m");
+    await until("M mutes", s => s.peak < 0.001);
+    await page.keyboard.press("m");
+    await until("and unmutes", s => s.peak > 0.02);
+    await page.evaluate(() => { window.saved = ""; HTMLAnchorElement.prototype.click = function () { window.saved = this.download; }; });
+    await page.keyboard.press("F12");
+    await new Promise(r => setTimeout(r, 500));
+    check(await page.evaluate(() => /^tiny-\d{8}-\d{6}\.png$/.test(window.saved)), "F12 saves a picture");
+    await page.keyboard.down("x");
+    await screen("A", black);
+    await page.keyboard.up("x");
+    await page.evaluate(() => { window.told = []; const post = node.port.postMessage.bind(node.port); node.port.postMessage = (m, t) => { told.push(Object.keys(m)[0]); post(m, t); }; });
+    await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
+    check(await page.evaluate(() => window.told && told.includes("restart") && !told.includes("rewind")), "Ctrl+R restarts the game, not the page");
+    await page.keyboard.press("F11");
+    await page.waitForFunction(() => document.fullscreenElement && document.fullscreenElement.id === "game", { timeout: 10000 });
+    check(true, "F11: full screen");
+    await page.keyboard.press("F11");
+    await page.waitForFunction(() => !document.fullscreenElement, { timeout: 10000 });
+    check(true, "and back");
+    // F2: A is button 5, B 4, no Select, Start 7, then a d-pad that is one axis
+    const hat = v => [0, 0, v], REST = 9 / 7;
+    await fakePad({ mapping: "", on: [], axes: hat(REST) });
+    await page.keyboard.press("F2");
+    await screen("F2 sets a controller up", v => /press A /.test(v.note) && !v.playing);
+    await fakePad({ mapping: "", on: [5], axes: hat(REST) });
+    await screen("B is next", v => /press B /.test(v.note));
+    await fakePad({ mapping: "", on: [4], axes: hat(REST) });
+    await screen("then Select", v => /press SELECT /.test(v.note));
+    await page.keyboard.press(" ");
+    await screen("which can be skipped", v => /press START /.test(v.note));
+    await fakePad({ mapping: "", on: [7], axes: hat(REST) });
+    await screen("then UP", v => /press UP /.test(v.note));
+    for (const [next, v] of [["DOWN", -1], ["LEFT", 1 / 7], ["RIGHT", 5 / 7], ["", -3 / 7]]) {
+      await fakePad({ mapping: "", on: [], axes: hat(v) });
+      await screen(next ? "then " + next : "it's set up", s => next ? s.note.includes("press " + next + " ") : /set up/.test(s.note) && s.playing);
+    }
+    check(await page.evaluate(() => gamepads().keys === 1), "right");
+    await fakePad({ mapping: "", on: [], axes: hat(-5 / 7) });
+    check(await page.evaluate(() => gamepads().keys === 5), "up and right");
+    await fakePad({ mapping: "", on: [5], axes: hat(REST) });
+    await screen("A as set up", black);
+    await fakePad({ mapping: "", on: [1], axes: hat(REST) });
+    await screen("the guess is gone", white);
+    await fakePad(null);
+    await page.keyboard.press("p");
+    await screen("paused again", v => !v.playing);
     await page.click("#gplay");
     await screen("the button goes on", v => v.playing);
     await page.keyboard.press("Enter");                    // the screen has the keys, not the button
@@ -229,6 +292,31 @@ async function main() {
     await page.mouse.up();
     await screen("released", white);
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
+    // which machine: the screen is white on a Game Boy, gray on a Color, black on a GBA
+    const other = (type, code) => { const b = tinyGame(); b.fill(0, 0x150, 0x200); b[0x147] = type; Buffer.from(code).copy(b, 0x150); return b; };
+    await choose("machine.gb", other(0, [0x48, 0xcb, 0x21, 0xcb, 0x37, 0xe6, 0x01, 0xb1, 0xe0, 0x47, 0x18, 0xfe]));
+    await screen("a Game Boy game runs on a Game Boy", v => v.shown && v.playing && white(v));
+    await page.select("#machine", "1");
+    await screen("or on a Color", v => gray(v) && v.playing);
+    await page.select("#machine", "2");
+    await screen("or on a Game Boy Advance", v => black(v) && v.playing);
+    await page.select("#machine", "0");
+    await screen("and back", v => white(v) && v.playing);
+    // a cartridge with a motor
+    await page.evaluate(() => {
+      window.shakes = 0; window.stops = 0;
+      const pad = { connected: true, id: "rumble", index: 0, mapping: "standard", axes: [0, 0], buttons: [],
+        vibrationActuator: { playEffect: async () => { shakes++; }, reset: async () => { stops++; } } };
+      navigator.getGamepads = () => [pad];
+    });
+    await choose("rumble.gb", other(0x1c, [0x3e, 0x08, 0xea, 0x00, 0x40, 0x18, 0xfe]));
+    await page.waitForFunction(() => shakes > 3 && !stops, { timeout: 10000 });
+    check(true, "the controller rumbles");
+    await page.evaluate(() => { window.dispatchEvent(new Event("gamepaddisconnected")); });
+    await screen("unplugged: the game pauses", v => !v.playing && /unplugged/.test(v.note));
+    await page.waitForFunction(() => stops === 1, { timeout: 10000 });
+    check(true, "and the rumble stops");
+    await page.evaluate(() => { navigator.getGamepads = () => []; });
     await choose("bad.gb", Buffer.alloc(100));
     await screen("a broken ROM is an error message", v => /not a Game Boy ROM/.test(v.err) && !v.shown);
     await choose("lost.sav", Buffer.alloc(0x2000));

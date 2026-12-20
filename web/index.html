@@ -98,6 +98,12 @@
       <button class="ghost" id="restart">Restart</button>
       <button class="ghost" id="getsav">Download save</button>
       <button class="ghost" id="music">Find its music</button>
+      <label>Run as <select id="machine">
+        <option value="0">what the game is for</option>
+        <option value="-1">Game Boy</option>
+        <option value="1">Game Boy Color</option>
+        <option value="2">Game Boy Advance</option>
+      </select></label>
     </div>
     <div id="gamenote" role="status"></div>
     <div id="controls">
@@ -109,9 +115,14 @@
         <tr><td>Start</td><td>Enter</td><td>Start</td></tr>
         <tr><td>Select</td><td>right Shift, Backspace</td><td>Back</td></tr>
         <tr><td>Fast (hold)</td><td>F</td><td>right shoulder</td></tr>
-        <tr><td>Pause</td><td>P</td><td>left shoulder</td></tr>
+        <tr><td>Rewind (hold)</td><td>R</td><td>left trigger</td></tr>
+        <tr><td>Pause</td><td>P</td><td>left shoulder; Start goes on</td></tr>
         <tr><td>Save, load state</td><td>S, L</td><td>press left, right stick</td></tr>
-        <tr><td>Full screen</td><td>double-click the screen, Esc leaves</td><td></td></tr>
+        <tr><td>Colours, mute</td><td>C, M</td><td></td></tr>
+        <tr><td>Screenshot</td><td>F12</td><td></td></tr>
+        <tr><td>Restart</td><td>Ctrl+R</td><td></td></tr>
+        <tr><td>Full screen</td><td>F11, Alt+Enter or double-click the screen; Esc leaves</td><td></td></tr>
+        <tr><td>Controller setup</td><td>F2, then press each button that blinks</td><td></td></tr>
       </table>
       <p>What the game saves stays in this browser. "Download save" gives a .sav file for other emulators; open one while the game runs to use it.</p>
     </div>
@@ -171,6 +182,7 @@ async function start() {                            /* on the first click (brows
       if (m.error) { failed(new Error(m.error)); showError(m.error); view(null); }
       if (m.picture) showPicture(m.picture);
       if (m.game) showGame(m.game);
+      if (m.rumble !== undefined) rumbling = m.rumble;
       if (m.sav) kept("saves", "readwrite", s => s.put(m.sav, m.key)).then(ok => { if (!ok) note("This browser can't keep the saved game: use \"Download save\"."); });
       if (m.saved) kept("states", "readwrite", s => s.put(m.saved, m.key)).then(ok => note(ok ? "State saved." : "This browser can't keep the state."));
       if (m.flushed && flushed) flushed();
@@ -290,7 +302,7 @@ async function load(getBytes, name, url, track, music) {
     if (mine !== loads) return;
     if (/\.sav$/i.test(name)) {                      /* for the game being played */
       if (!source || !source.playing) throw new Error(name + ": open its game first");
-      node.port.postMessage({ game: source.bytes, name: source.name, key: source.key, sav: bytes, imported: true });
+      node.port.postMessage({ game: source.bytes, name: source.name, key: source.key, sav: bytes, imported: true, machine: Number($("machine").value) });
       return;
     }
     const rom = /\.gbc?$/i.test(name), key = rom ? await keyOf(bytes) : null;
@@ -302,7 +314,7 @@ async function load(getBytes, name, url, track, music) {
     source = { name, bytes, url, key, playing: play, ripped: !!text };
     $("share").hidden = !url && !/\.s8$/i.test(name);
     $("playgame").hidden = !rom;
-    node.port.postMessage(play ? { game: bytes, name, key, sav } : { open: bytes, name, rip: text });
+    node.port.postMessage(play ? { game: bytes, name, key, sav, machine: Number($("machine").value) } : { open: bytes, name, rip: text });
     if (track > 0) node.port.postMessage({ track });
     $("linked").hidden = true;
     history.replaceState(null, "", location.pathname);     /* the address was for another song */
@@ -418,57 +430,175 @@ function showGame(g) {
   view("game");
   $("lcd").focus({ preventScroll: true });
   $("game").scrollIntoView({ block: "nearest" });
-  sent = {};
+  sent = {}; rumbling = false;
   if (g.note) note(g.note);
 }
 
-/* buttons, from the keyboard, controllers and the touch buttons */
+/* buttons, from the keyboard, controllers and the touch buttons: the same as ./gb's */
 const KEYS = { ArrowRight: 1, ArrowLeft: 2, ArrowUp: 4, ArrowDown: 8, KeyX: 16, KeyZ: 32, ShiftRight: 64, Backspace: 64, Enter: 128, NumpadEnter: 128 };
 const down = new Set(), touches = new Map();
-let sent = {}, padWas = {};
+let sent = {}, padWas = { keys: 0 };
+/* Layouts set up with F2, by the controller's name: what is pressed -> the game's
+   button. "b3": button 3; "+a1", "-a1": axis 1; "h9.2": axis 9 is a whole d-pad,
+   as some browsers have it: 8 directions clockwise from up, and outside -1..1 at rest */
+let layouts = {};
+try { layouts = JSON.parse(localStorage.getItem("s8 controllers")) || {}; } catch (err) { /* no storage */ }
+const pressed = (p, i) => !!p.buttons[i] && (p.buttons[i].pressed || p.buttons[i].value > 0.4);
+const direction = v => Math.abs(v) > 1.1 ? -1 : Math.round((v + 1) * 3.5);
+function holds(p, what) {
+  if (what[0] === "b") return pressed(p, Number(what.slice(1)));
+  if (what[0] === "h") {
+    const [axis, to] = what.slice(1).split(".").map(Number), at = direction(p.axes[axis] ?? 9);
+    return at >= 0 && [0, 1, 7].includes((at - to + 8) % 8);
+  }
+  return (p.axes[Number(what.slice(2))] || 0) * (what[0] === "-" ? -1 : 1) > 0.5;
+}
+
+/* F2: press the button that blinks; Space: there is none; Esc: as it was */
+const STEPS = [["A", 16, 128, 78, 12, 12], ["B", 32, 108, 78, 12, 12], ["SELECT", 64, 64, 82, 14, 5], ["START", 128, 84, 82, 14, 5],
+  ["UP", 4, 32, 60, 10, 10], ["DOWN", 8, 32, 80, 10, 10], ["LEFT", 2, 22, 70, 10, 10], ["RIGHT", 1, 42, 70, 10, 10]];
+let setup = null;
+const padList = () => Array.from(navigator.getGamepads ? navigator.getGamepads() : []).filter(p => p && p.connected);
+function setupBegin() {
+  const p = padList().pop();
+  if (!p) { note("No controller found: press a button on it first."); return; }
+  down.clear(); touches.clear(); stopRewind();
+  setup = { id: p.id, index: p.index, rest: Array.from(p.axes), step: 0, map: {}, of: source, playing: state.playing,
+            picture: lcd.getImageData(0, 0, 160, 144) };
+  tell({ playing: false });
+  $("lcd").focus({ preventScroll: true });
+  setupAsk();
+}
+function setupAsk() { notes++; $("gamenote").textContent = "Controller: press " + STEPS[setup.step][0] + " (Space: skip, Esc: cancel)"; }
+function setupEnd() {
+  const was = setup;
+  setup = null;
+  padWas = gamepads();                              /* what is still held does nothing new */
+  if (was.of !== source) return;
+  lcd.putImageData(was.picture, 0, 0);
+  $("gamenote").textContent = "";
+  if (was.playing) tell({ playing: true });
+}
+function setupTake(what) {
+  if (what) setup.map[what] = STEPS[setup.step][1];
+  if (++setup.step < STEPS.length) { setupAsk(); return; }
+  let ok = true;
+  layouts[setup.id] = setup.map;
+  try { localStorage.setItem("s8 controllers", JSON.stringify(layouts)); } catch (err) { ok = false; }
+  setupEnd();
+  note(ok ? "Controller set up." : "This browser can't keep the controller's layout.");
+}
+function setupPoll() {
+  const p = padList().find(p => p.index === setup.index);
+  if (!p) setup.playing = false;                    /* unplugged: the game stays paused */
+  if (!p || setup.of !== source || !inGame()) { setupEnd(); return; }
+  const now = p.buttons.map((b, i) => pressed(p, i) ? "b" + i : "");
+  p.axes.forEach((v, i) => {
+    const rest = setup.rest[i] || 0;
+    if (Math.abs(rest) > 1.1) { if (direction(v) >= 0 && direction(v) % 2 === 0) now.push("h" + i + "." + direction(v)); }
+    else if (Math.abs(v) > 0.5 && Math.abs(v - rest) > 0.5) now.push((v < 0 ? "-a" : "+a") + i);
+  });
+  const what = now.find(w => w && !(w in setup.map));     /* one that's taken is still held down */
+  if (what) setupTake(what);
+  if (!setup) return;
+  const box = (x, y, w, h, c) => { lcd.fillStyle = c; lcd.fillRect(x, y, w, h); };
+  box(0, 0, 160, 144, "#202830"); box(10, 44, 140, 60, "#b8b8b0"); box(14, 52, 132, 48, "#303030"); box(32, 70, 10, 10, "#101010");
+  STEPS.forEach(([, , x, y, w, h], i) => box(x, y, w, h,
+    i === setup.step ? (Math.floor(performance.now() / 250) % 2 ? "#fff" : "#ff3030") : i < setup.step ? "#40a040" : i < 2 ? "#802020" : "#101010"));
+}
 function gamepads() {
   const r = { keys: 0 };
   for (const p of navigator.getGamepads ? navigator.getGamepads() : []) {
     if (!p || !p.connected) continue;
-    const on = i => !!p.buttons[i] && (p.buttons[i].pressed || p.buttons[i].value > 0.4);
+    const on = i => pressed(p, i), own = layouts[p.id];
+    if (own) { for (const what in own) if (holds(p, what)) r.keys |= own[what]; continue; }
     /* a pad the browser doesn't know (USB NES pads): guessed, like ./gb */
     const map = p.mapping === "standard" ? { 0: 16, 1: 32, 2: 32, 3: 16, 8: 64, 9: 128, 12: 4, 13: 8, 14: 2, 15: 1 }
                                          : { 0: 32, 1: 16, 2: 32, 3: 16, 8: 64, 9: 128 };
     for (const i in map) if (on(i)) r.keys |= map[i];
     const x = p.axes[0] || 0, y = p.axes[1] || 0;
     r.keys |= (x > 0.4 ? 1 : x < -0.4 ? 2 : 0) | (y > 0.4 ? 8 : y < -0.4 ? 4 : 0);
-    if (p.mapping === "standard") { r.pause |= on(4); r.fast |= on(5); r.save |= on(10); r.load |= on(11); }
+    if (p.mapping === "standard") { r.pause |= on(4); r.fast |= on(5); r.rewind |= on(6); r.save |= on(10); r.load |= on(11); }
   }
   return r;
 }
 function buttons() {                                /* tell the game what changed */
-  const pad = gamepads(), now = { keys: pad.keys, fast: !!pad.fast || down.has("KeyF") };
+  const pad = gamepads(), now = { keys: pad.keys, fast: !!pad.fast || down.has("KeyF"), rewind: !!pad.rewind || down.has("KeyR") };
   for (const k of down) now.keys |= KEYS[k] || 0;
   for (const k of touches.values()) now.keys |= k;
   if ((now.keys & 3) === 3) now.keys &= ~3;         /* a real cross can't do these */
   if ((now.keys & 12) === 12) now.keys &= ~12;
-  for (const k in now) if (now[k] !== (sent[k] || 0)) tell({ [k]: now[k] });
+  for (const k in now) if (now[k] !== (sent[k] ?? 0)) tell({ [k]: now[k] });
   sent = now;
-  if (pad.pause && !padWas.pause) pause();
+  if (pad.pause && !padWas.pause || !state.playing && pad.keys & ~padWas.keys & 128) pause();
   if (pad.save && !padWas.save) tell({ saveState: true });
   if (pad.load && !padWas.load) loadState();
   padWas = pad;
 }
 const inGame = () => source && source.playing && !$("game").hidden;
-(function poll() { if (inGame()) buttons(); requestAnimationFrame(poll); })();
+/* a game with a motor shakes the controllers, where the browser can */
+let rumbling = false, shaking = false, shookAt = 0;
+function rumble() {
+  const on = rumbling && inGame() && state.playing && !setup, t = performance.now();
+  if (on ? t - shookAt < 80 : !shaking) return;
+  shaking = on; shookAt = t;
+  for (const p of padList()) {
+    const v = p.vibrationActuator;
+    if (!v || !v.playEffect) continue;
+    const done = on ? v.playEffect("dual-rumble", { duration: 100, strongMagnitude: 0.625, weakMagnitude: 0.625 }) : v.reset && v.reset();
+    if (done && done.catch) done.catch(() => {});
+  }
+}
+window.addEventListener("gamepaddisconnected", () => {       /* its battery ran out? */
+  if (inGame() && !setup && state.playing) { pause(); note("Controller unplugged: paused."); }
+});
+(function poll() {
+  if (setup) setupPoll(); else if (inGame()) buttons();
+  rumble();
+  requestAnimationFrame(poll);
+})();
+function stopRewind() { sent.rewind = false; tell({ rewind: false }); }
 
-function pause() { ctx.resume(); tell({ playing: !state.playing }); }
+let muted = false;
+function mute() { muted = !muted; tell({ mute: muted }); note(muted ? "Muted." : "Sound on."); }
+function saveFile(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+const gameName = s => s.name.replace(/\.gbc?$/i, "");
+function screenshot() {
+  const d = new Date(), two = n => String(n).padStart(2, "0"), name = gameName(source);
+  const when = d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds());
+  $("lcd").toBlob(b => { if (b) saveFile(b, name + "-" + when + ".png"); });
+}
+
+function pause() { if (setup) { setupEnd(); return; } ctx.resume(); tell({ playing: !state.playing }); }
 async function loadState() {
   const s = source, saved = await kept("states", "readonly", t => t.get(s.key));
   if (s !== source) return;
   if (saved) tell({ loadState: saved }); else note("No saved state of this game.");
 }
 window.addEventListener("keydown", e => {
-  if (!inGame() || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!inGame()) return;
+  if (setup) {
+    const act = { Space: () => setupTake(null), Escape: setupEnd, F2: setupEnd }[e.code];
+    if (act) { e.preventDefault(); if (!e.repeat) act(); }
+    return;
+  }
+  const mods = e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
+  const combo = e.altKey && !e.ctrlKey && !e.metaKey && /Enter$/.test(e.code) ? fullScreen
+              : (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyR" ? () => tell({ restart: true })
+              : mods ? null : { F2: setupBegin, F11: fullScreen, F12: screenshot }[e.code];
+  if (combo) { e.preventDefault(); if (!e.repeat) combo(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest && e.target.closest("select")) return;
   const at = e.target.closest ? e.target.closest("button, select, a, input") : null;
   if (at && /Enter$|^Space$/.test(e.code)) return;       /* that presses the button on the page */
-  const act = { KeyP: pause, KeyC: () => tell({ colors: true }), KeyS: () => tell({ saveState: true }), KeyL: loadState }[e.code];
-  if (!KEYS[e.code] && e.code !== "KeyF" && !act) return;
+  const act = { KeyP: pause, KeyC: () => tell({ colors: true }), KeyS: () => tell({ saveState: true }), KeyL: loadState, KeyM: mute }[e.code];
+  if (!KEYS[e.code] && e.code !== "KeyF" && e.code !== "KeyR" && !act) return;
   e.preventDefault();
   if (e.repeat) return;
   if (act) act(); else { down.add(e.code); buttons(); }
@@ -511,20 +641,16 @@ for (const [id, run] of Object.entries({
     await flush();
     const save = await kept("saves", "readonly", t => t.get(s.key));
     if (!save) { note("This game hasn't saved anything."); return; }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([save]));
-    a.download = s.name.replace(/\.gbc?$/i, "") + ".sav";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    saveFile(new Blob([save]), gameName(s) + ".sav");
   } })) $(id).onclick = e => { run(); if (e.detail) $("lcd").focus({ preventScroll: true }); };
 $("music").onclick = () => load(() => source.bytes, source.name, source.url, undefined, true);
-$("playgame").onclick = () => load(() => source.bytes, source.name, source.url);
+$("machine").onchange = $("playgame").onclick = () => load(() => source.bytes, source.name, source.url);
 
 /* a game nobody sees is paused, and its save is written */
 let hidden = false;
 document.addEventListener("visibilitychange", () => {
   if (!inGame()) return;
-  if (document.hidden) { hidden = state.playing; tell({ playing: false }); }
+  if (document.hidden) { stopRewind(); hidden = state.playing; tell({ playing: false }); }
   else if (hidden) { hidden = false; tell({ playing: true }); }
 });
 

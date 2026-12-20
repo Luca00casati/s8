@@ -210,10 +210,13 @@ selection; a track that loops forever ends after its music has repeated once),
 picked from disk. Files never leave the browser.
 
 A ROM is played as a game, with the keyboard, a controller or buttons on a
-touch screen; "Keys and controllers" on the page lists them (F is fast, S and L
-save and load the state). What the game saves and one save
-state are kept in the browser. "Download save" gives the usual `.sav` file, and
-opening a `.sav` while its game runs uses it. A game in a hidden tab is paused.
+touch screen; "Keys and controllers" on the page lists them; they are
+the same as `./gb`'s, below. What the game saves, one save state and the
+controllers set up with F2 are kept in the browser. While a game is open, Ctrl+R
+restarts it instead of reloading the page (F5 still does). "Download save" gives
+the usual `.sav` file, and opening a `.sav` while its game runs uses it. A game
+in a hidden tab is paused. "Run as" chooses the machine, like `--dmg`, `--cgb`
+and `--gba`; the game starts again. Rumble works where the browser has it.
 
 "Find its music" plays the game's music instead. It is searched
 for in the background (`web/rip.js`, a worker), in a minute or so, and
@@ -375,19 +378,23 @@ searched too, but that hasn't found music yet (tried on one homebrew game). No R
 ./gb --gba game.gbc     # as a Game Boy Advance plays it
 ```
 
+The keys and controllers, here and in the browser:
+
 | | Keyboard | Controller |
 |---|---|---|
 | D-pad | arrows | d-pad or left stick |
 | A, B | X, Z | A or Y, B or X |
 | Start, Select | Enter, right Shift or Backspace | Start, Back |
 | Rewind (hold) | R | left trigger |
-| Save, load the state | F5, F8 | press the left, right stick |
-| Fast (hold) | Tab | right shoulder |
-| Pause | P | left shoulder |
+| Save, load the state | S, L | press the left, right stick |
+| Fast (hold) | F | right shoulder |
+| Pause | P | left shoulder; Start goes on |
 | Colours | C | |
-| Mute, screenshot | M, F12 | |
-| Full screen | F11 or Alt+Enter | |
-| Restart, quit | Ctrl+R, Esc | |
+| Mute, screenshot (`.png`) | M, F12 | |
+| Full screen | F11, Alt+Enter or a double click; Esc leaves | |
+| Restart | Ctrl+R | |
+| Controller setup | F2 | |
+| Quit (`gb` only) | Esc in a window | |
 
 Controllers can be plugged in at any time; if one is unplugged, the game
 pauses. For those that SDL doesn't know, such as most USB NES pads, `gb` guesses
@@ -402,6 +409,9 @@ writes and on exit, in the layout that other emulators use, including the
 clock of games like Pokemon Gold. Black and white games have three palettes
 (`--palette gray`, `green` or `color`); for colour games, C switches between
 colours like the real LCD's and plain ones.
+
+Fast is four times the speed. The music goes on: quicker, but at its own pitch,
+with parts left out.
 
 `--gba` runs a game the way a Game Boy Advance does: as a Game Boy Color that
 the game can tell is inside a GBA. Some colour games then add extras and use

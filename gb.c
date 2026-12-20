@@ -20,6 +20,9 @@
 #define RATE      48000
 #define FRAME     70224                /* clocks in a picture */
 #define QUEUE_MS  50                   /* sound kept ready */
+#define FAST      4                    /* times the speed, as in the browser */
+#define FAST_PIECE 2                   /* fast: frames of sound played in a row, before some are left out */
+#define FADE      240                  /* samples from one such piece to the next: no click */
 #define MAX_PADS  8
 #define DEAD_ZONE 12000                /* of a stick's 32767 */
 #define REWIND_EVERY 2                 /* frames between two steps back */
@@ -165,7 +168,7 @@ static void load_state(void) {
     if (!loaded) return;
     beside(path, sizeof path, ".state");
     uint8_t *data = read_file(path, &n);
-    if (!data) { tell("no saved state (F5 saves one)"); return; }
+    if (!data) { tell("no saved state (S saves one)"); return; }
     gb_rewind_push(&history, &sys);                            /* loaded by mistake? rewind */
     int r = gb_state_load(&sys, data, n);
     free(data);
@@ -199,23 +202,68 @@ static int open_game(const char *path) {
     return 0;
 }
 
+/* the picture as a .png, not compressed (70 KB): each line is a block of its own */
+static uint8_t *be32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (24 - 8 * i)); return p + 4; }
+static int png_chunk(FILE *f, const char *type, uint8_t *data, size_t n) {    /* data: with 4 bytes free before and after */
+    uint8_t size[4];
+    uint32_t crc = 0xFFFFFFFF;
+    be32(size, (uint32_t)n);
+    memcpy(data - 4, type, 4);
+    for (size_t i = 0; i < n + 4; i++) {
+        crc ^= data[(ptrdiff_t)i - 4];
+        for (int k = 0; k < 8; k++) crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320 : 0);
+    }
+    be32(data + n, ~crc);
+    return fwrite(size, 1, 4, f) == 4 && fwrite(data - 4, 1, n + 8, f) == n + 8;
+}
+static int save_png(const char *path) {
+    enum { LINE = 1 + 3 * GB_SCREEN_W };
+    static uint8_t buf[4 + 2 + GB_SCREEN_H * (5 + LINE) + 4 + 4];
+    uint8_t *data = buf + 4, *p = data;
+    uint32_t a = 1, b = 0;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    int ok = fwrite("\x89PNG\r\n\x1A\n", 1, 8, f) == 8;
+    p = be32(be32(p, GB_SCREEN_W), GB_SCREEN_H);
+    memcpy(p, "\x08\x02\0\0\0", 5);                           /* 8 bits each of red, green, blue */
+    ok &= png_chunk(f, "IHDR", data, 13);
+    p = data;
+    *p++ = 0x78; *p++ = 0x01;
+    for (int y = 0; y < GB_SCREEN_H; y++) {
+        *p++ = y == GB_SCREEN_H - 1;                           /* the last block */
+        *p++ = LINE & 255; *p++ = LINE >> 8; *p++ = ~LINE & 255; *p++ = (~LINE >> 8) & 255;
+        uint8_t *line = p;
+        *p++ = 0;
+        for (int x = 0; x < GB_SCREEN_W; x++) {
+            uint32_t c = pixels[y * GB_SCREEN_W + x];
+            *p++ = (uint8_t)(c >> 16); *p++ = (uint8_t)(c >> 8); *p++ = (uint8_t)c;
+        }
+        for (; line < p; line++) { a = (a + *line) % 65521; b = (b + a) % 65521; }
+    }
+    p = be32(p, b << 16 | a);
+    ok &= png_chunk(f, "IDAT", data, (size_t)(p - data));
+    ok &= png_chunk(f, "IEND", data, 0);
+    return fclose(f) || !ok ? -1 : 0;
+}
+
 static void screenshot(void) {
     char path[4300], ext[40];
     time_t t = time(NULL);
     struct tm *now = localtime(&t);
     if (!loaded || !now) return;
-    strftime(ext, sizeof ext, "-%Y%m%d-%H%M%S.bmp", now);
+    strftime(ext, sizeof ext, "-%Y%m%d-%H%M%S.png", now);
     beside(path, sizeof path, ext);
-    SDL_Surface *s = SDL_CreateRGBSurfaceFrom(pixels, GB_SCREEN_W, GB_SCREEN_H, 32, GB_SCREEN_W * 4, 0xFF0000, 0xFF00, 0xFF, 0);
-    if (s && !SDL_SaveBMP(s, path)) printf("saved %s\n", path);
-    SDL_FreeSurface(s);
+    if (save_png(path)) problem("can't save the screenshot", path);
+    else printf("saved %s\n", path);
 }
 
 /* ---------------- buttons ---------------- */
+/* the keys and controller buttons are the browser player's, too: web/index.html */
 static const struct { SDL_Scancode key; int button; } KEYS[] = {
     { SDL_SCANCODE_RIGHT, GB_KEY_RIGHT }, { SDL_SCANCODE_LEFT, GB_KEY_LEFT }, { SDL_SCANCODE_UP, GB_KEY_UP },
     { SDL_SCANCODE_DOWN, GB_KEY_DOWN }, { SDL_SCANCODE_X, GB_KEY_A }, { SDL_SCANCODE_Z, GB_KEY_B },
-    { SDL_SCANCODE_RETURN, GB_KEY_START }, { SDL_SCANCODE_RSHIFT, GB_KEY_SELECT }, { SDL_SCANCODE_BACKSPACE, GB_KEY_SELECT } };
+    { SDL_SCANCODE_RETURN, GB_KEY_START }, { SDL_SCANCODE_KP_ENTER, GB_KEY_START },
+    { SDL_SCANCODE_RSHIFT, GB_KEY_SELECT }, { SDL_SCANCODE_BACKSPACE, GB_KEY_SELECT } };
 static const struct { SDL_GameControllerButton b; int button; } PAD[] = {
     { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, GB_KEY_RIGHT }, { SDL_CONTROLLER_BUTTON_DPAD_LEFT, GB_KEY_LEFT },
     { SDL_CONTROLLER_BUTTON_DPAD_UP, GB_KEY_UP }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, GB_KEY_DOWN },
@@ -228,9 +276,9 @@ static int held_buttons(void) {
     const uint8_t *k = SDL_GetKeyboardState(NULL);
     int b = tapped;
     tapped = 0;
-    fast = k[SDL_SCANCODE_TAB];
-    rewinding = 0;
+    fast = rewinding = 0;
     if (!(SDL_GetModState() & (KMOD_ALT | KMOD_CTRL | KMOD_GUI))) {
+        fast = k[SDL_SCANCODE_F];
         rewinding = k[SDL_SCANCODE_R];
         for (int i = 0; i < COUNT(KEYS); i++) if (k[KEYS[i].key]) b |= KEYS[i].button;
     }
@@ -375,6 +423,9 @@ static void rumble(int on) {
     for (int i = 0; i < MAX_PADS; i++) if (pad[i]) SDL_GameControllerRumble(pad[i], on ? 0xA000 : 0, on ? 0xA000 : 0, on ? 100 : 0);
 }
 
+static int is_full(void) { return (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0; }
+static void full_screen(void) { SDL_SetWindowFullscreen(window, is_full() ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP); }
+
 static void key(const SDL_KeyboardEvent *e) {
     int ctrl = e->keysym.mod & (KMOD_CTRL | KMOD_GUI), alt = e->keysym.mod & KMOD_ALT;
     if (e->repeat) return;
@@ -386,7 +437,7 @@ static void key(const SDL_KeyboardEvent *e) {
     if (!ctrl && !alt)
         for (int i = 0; i < COUNT(KEYS); i++) if (e->keysym.scancode == KEYS[i].key) { tapped |= KEYS[i].button; return; }
     switch (e->keysym.sym) {
-    case SDLK_ESCAPE: quit = 1; break;
+    case SDLK_ESCAPE: if (is_full()) full_screen(); else quit = 1; break;
     case SDLK_p: paused = !paused; set_title(); break;
     case SDLK_m: muted = !muted; set_title(); break;
     case SDLK_c:
@@ -395,13 +446,11 @@ static void key(const SDL_KeyboardEvent *e) {
         break;
     case SDLK_r: if (ctrl && loaded) { gb_sys_restart(&sys); paused = 0; set_title(); } break;
     case SDLK_F2: setup_begin(); break;
-    case SDLK_F5: save_state(); break;
-    case SDLK_F8: load_state(); break;
+    case SDLK_s: if (!ctrl && !alt) save_state(); break;
+    case SDLK_l: if (!ctrl && !alt) load_state(); break;
     case SDLK_F12: screenshot(); break;
-    case SDLK_RETURN: if (!alt) break;                         /* fall through */
-    case SDLK_F11:
-        SDL_SetWindowFullscreen(window, SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
-        break;
+    case SDLK_RETURN: case SDLK_KP_ENTER: if (alt) full_screen(); break;
+    case SDLK_F11: full_screen(); break;
     }
 }
 
@@ -415,6 +464,7 @@ static void events(void) {
         switch (e.type) {
         case SDL_QUIT: quit = 1; break;
         case SDL_KEYDOWN: key(&e.key); break;
+        case SDL_MOUSEBUTTONDOWN: if (e.button.button == SDL_BUTTON_LEFT && e.button.clicks == 2) full_screen(); break;
         case SDL_CONTROLLERDEVICEADDED: pad_added(e.cdevice.which); break;
         case SDL_JOYDEVICEADDED: if (!SDL_IsGameController(e.jdevice.which)) pad_added(e.jdevice.which); break;
         case SDL_CONTROLLERDEVICEREMOVED: pad_removed(e.cdevice.which); break;
@@ -431,6 +481,24 @@ static void events(void) {
 }
 
 /* ---------------- main loop ---------------- */
+/* Queue a frame's sound, or leave it out. Where frames were left out, what would
+   have come next fades into what does: fast games keep their music, at its pitch. */
+static void queue_sound(int16_t *sound, int n, int play) {
+    static int16_t next[FADE * 2];
+    static int played;
+    if (!audio) return;
+    if (played && !play) {
+        memset(next, 0, sizeof next);
+        memcpy(next, sound, sizeof *sound * 2 * (size_t)(n < FADE ? n : FADE));
+    }
+    if (play && !played)
+        for (int i = 0; i < 2 * FADE && i < 2 * n; i++)
+            sound[i] = (int16_t)((sound[i] * (i / 2) + next[i] * (FADE - i / 2)) / FADE);
+    if (play) SDL_QueueAudio(audio, sound, (Uint32)n * 4);
+    played = play;
+}
+static int queue_low(void) { return audio && SDL_GetQueuedAudioSize(audio) < RATE * 4 / 1000 * QUEUE_MS; }
+
 static void run_frame(int with_sound) {
     static int16_t sound[4096 * 2];
     static int count;
@@ -439,7 +507,7 @@ static void run_frame(int with_sound) {
     int n = gb_sys_run_frame(&sys, sound, 4096);
     if (!back && ++count % REWIND_EVERY == 0) gb_rewind_push(&history, &sys);
     if (muted || back) memset(sound, 0, sizeof sound);
-    if (audio && with_sound) SDL_QueueAudio(audio, sound, (Uint32)n * 4);
+    queue_sound(sound, n, with_sound);
     if (sys.ram_dirty) { sys.ram_dirty = 0; if (!save_at) save_at = (SDL_GetTicks() + 2000) | 1; }
     if (save_at && (int32_t)(SDL_GetTicks() - save_at) >= 0) { sys.ram_dirty = 1; save_game(); }
     rumble(sys.rumble);
@@ -448,19 +516,21 @@ static void run_frame(int with_sound) {
 static void main_loop(int frames) {
     uint64_t per_second = SDL_GetPerformanceFrequency(), frame = per_second * FRAME / GB_CPU_HZ;
     uint64_t next = SDL_GetPerformanceCounter();
+    int piece = 0;                                             /* frames of sound still to play in a row */
     for (int done = 0; !quit && (frames < 0 || done < frames); ) {
         events();
         if (loaded && paused) held_buttons();                  /* rewinding works in a pause */
         if (!loaded || (paused && !rewinding) || setup.step >= 0) { tapped = 0; rumble(0); show(); SDL_Delay(15); next = SDL_GetPerformanceCounter(); continue; }
         int ran = 0;
-        if (fast) {                                            /* as fast as it goes, showing 60 a second */
-            uint64_t until = SDL_GetPerformanceCounter() + frame;
-            do { run_frame(0); ran++; } while (fast && SDL_GetPerformanceCounter() < until);
+        if (audio && !fast) {
+            while (queue_low() && ran < 5) { run_frame(1); ran++; }
             next = SDL_GetPerformanceCounter();
-        } else if (audio) {
-            while (SDL_GetQueuedAudioSize(audio) < RATE * 4 / 1000 * QUEUE_MS && ran < 5) { run_frame(1); ran++; }
-        } else if (SDL_GetPerformanceCounter() >= next) {      /* no sound: by the clock */
-            run_frame(0); ran++;
+        } else if (SDL_GetPerformanceCounter() >= next) {      /* fast, or no sound: by the clock */
+            for (int n = fast ? FAST : 1; n > 0; n--) {
+                if (!piece && queue_low()) piece = FAST_PIECE;
+                run_frame(piece > 0); ran++;
+                if (piece) piece--;
+            }
             next += frame;
             if (SDL_GetPerformanceCounter() > next + 10 * frame) next = SDL_GetPerformanceCounter();
         }
@@ -479,9 +549,9 @@ static int usage(void) {
         "  --fullscreen\n"
         "  --palette NAME    colours of black and white games: gray, green, color\n"
         "keys: arrows, X = A, Z = B, Enter = Start, right Shift or Backspace = Select,\n"
-        "  Tab (hold) fast, P pause, M mute, C colours, F11 full screen, F12 screenshot,\n"
-        "  F5 save the state, F8 load it, R (hold) rewind,\n"
-        "  F2 controller setup, Ctrl+R restart, Esc quit\n"
+        "  F (hold) fast, R (hold) rewind, P pause, S save the state, L load it,\n"
+        "  M mute, C colours, F12 screenshot, F2 controller setup, Ctrl+R restart,\n"
+        "  F11, Alt+Enter or a double click full screen, Esc leaves it or quits\n"
         "controller: d-pad or left stick, A/Y = A, B/X = B, Start, Back = Select,\n"
         "  right shoulder (hold) fast, left shoulder pause, left trigger (hold) rewind,\n"
         "  press the left stick to save the state, the right one to load it\n";
