@@ -51,7 +51,8 @@
   #touch .ss { display: flex; flex-direction: column; gap: 12px; font-size: 12px; }
   #touch .ss span { padding: 8px; border-radius: 12px; }
   #touch span { background: var(--ink); color: var(--bg); display: flex; align-items: center; justify-content: center; }
-  details { margin-top: 12px; }
+  #controls { margin-top: 12px; }
+  #controls h2 { font-size: 16px; margin: 0; }
   table { border-collapse: collapse; margin-top: 8px; font-size: 14px; }
   td, th { text-align: left; padding: 2px 16px 2px 0; vertical-align: top; }
   #scope { width: 100%; height: 120px; margin-top: 16px; border-radius: 8px; background: var(--soft); display: block; }
@@ -99,8 +100,8 @@
       <button class="ghost" id="music">Find its music</button>
     </div>
     <div id="gamenote" role="status"></div>
-    <details>
-      <summary>Keys and controllers</summary>
+    <div id="controls">
+      <h2>Keys and controllers</h2>
       <table>
         <tr><th></th><th>Keyboard</th><th>Controller</th></tr>
         <tr><td>D-pad</td><td>arrows</td><td>d-pad, left stick</td></tr>
@@ -113,7 +114,7 @@
         <tr><td>Full screen</td><td>double-click the screen, Esc leaves</td><td></td></tr>
       </table>
       <p>What the game saves stays in this browser. "Download save" gives a .sav file for other emulators; open one while the game runs to use it.</p>
-    </details>
+    </div>
   </section>
 
   <section id="now" aria-live="polite">
@@ -464,7 +465,7 @@ async function loadState() {
 }
 window.addEventListener("keydown", e => {
   if (!inGame() || e.ctrlKey || e.metaKey || e.altKey) return;
-  const at = e.target.closest ? e.target.closest("button, select, summary, a, input") : null;
+  const at = e.target.closest ? e.target.closest("button, select, a, input") : null;
   if (at && /Enter$|^Space$/.test(e.code)) return;       /* that presses the button on the page */
   const act = { KeyP: pause, KeyC: () => tell({ colors: true }), KeyS: () => tell({ saveState: true }), KeyL: loadState }[e.code];
   if (!KEYS[e.code] && e.code !== "KeyF" && !act) return;
