@@ -721,7 +721,7 @@ static const GbtChain *valid_chain(const GbtSong *s, int c) {
 }
 static int chain_bars(const GbtChain *c) { int n = 0; while (n < GBT_ROWS && c->phrase[n] != GBT_NONE) n++; return n; }
 
-static void note_text(int note, char *buf, size_t size) { snprintf(buf, size, "%s%d", NOTE_WORD[note % 12], note / 12 - 1); }
+static void note_text(int note, char *buf, size_t size) { snprintf(buf, size, "%s%d", NOTE_WORD[(note & 127) % 12], (note & 127) / 12 - 1); }
 
 /* where each instrument plays, what `x` is for it, and its name */
 static int survey(Writer *w, const GbtSong *def) {
@@ -767,7 +767,7 @@ static int survey(Writer *w, const GbtSong *def) {
         for (int k = 1; ; k++) {
             int dup = 0;
             char name[GBT_NAME_LEN];
-            if (k == 1) snprintf(name, sizeof name, "%s", base); else snprintf(name, sizeof name, "%s%d", base, k);
+            if (k == 1) snprintf(name, sizeof name, "%s", base); else snprintf(name, sizeof name, "%s%d", base, k % 1000);
             for (int j = 0; j < GBT_NUM_INSTR; j++) if (!strcmp(w->name[j], name)) dup = 1;
             if (!dup) { memcpy(w->name[i], name, sizeof name); break; }
         }

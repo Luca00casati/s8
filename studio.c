@@ -231,7 +231,7 @@ static int instr_named(const char *n) {
 
 static void unique(char *out, const char *base, int (*taken)(const char *)) {
     snprintf(out, GBT_NAME_LEN, "%s", base);
-    for (int i = 2; taken(out) >= 0; i++) snprintf(out, GBT_NAME_LEN, "%.12s%d", base, i);
+    for (int i = 2; taken(out) >= 0; i++) snprintf(out, GBT_NAME_LEN, "%.12s%d", base, i % 1000);
 }
 
 /* ---------------- instruments ---------------- */
@@ -819,7 +819,7 @@ static void wav_dialog(void) {
 
 static void start_entry(int what, const char *text) {
     entry = what;
-    snprintf(entry_buf, sizeof entry_buf, "%s", text);
+    snprintf(entry_buf, sizeof entry_buf, "%.255s", text);
     SDL_StartTextInput();
 }
 
