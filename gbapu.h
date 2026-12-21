@@ -92,6 +92,10 @@ void    gb_apu_set_output_filter(GbApu *apu, int model);
 /* Write wave RAM directly, even while channel 3 plays (a sound driver's
  * shortcut; on a DMG the CPU couldn't). Reported to write_hook. */
 void    gb_apu_poke_wave(GbApu *apu, int index, uint8_t value);
+/* Write the master volume (NR50) without the thump it makes on the real
+ * chip, where the idle channels' DC level jumps with it. Reported to
+ * write_hook as a plain write. */
+void    gb_apu_set_master(GbApu *apu, uint8_t value);
 
 #ifdef __cplusplus
 }

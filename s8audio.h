@@ -47,6 +47,7 @@ void s8a_note(int channel, int note, int instr);
 void s8a_preview(int channel, int note, int instr);
 void s8a_cut(int channel, int ticks);         /* the note sounding there ends in so many ticks (24 a beat) */
 void s8a_mute(int channel, int muted);
+void s8a_master(int nr50);                    /* 0x77: full volume */
 void s8a_live(int on);
 void s8a_live_queue(int channel, int row);   /* row or GBT_LIVE_STOP */
 void s8a_model(int model);

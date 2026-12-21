@@ -104,7 +104,7 @@ static int chan_level(const GbApu *a, int i) {
     return a->ch[i].dac ? 2 * chan_digital(a, i) - 15 : 0;
 }
 
-static void update_output(GbApu *a) {
+static void mix(const GbApu *a, int *left, int *right) {
     int l = 0, r = 0;
     if (a->power) {
         uint8_t nr50 = a->regs[0x14], nr51 = a->regs[0x15];
@@ -116,6 +116,12 @@ static void update_output(GbApu *a) {
         l *= ((nr50 >> 4) & 7) + 1;
         r *= (nr50 & 7) + 1;
     }
+    *left = l; *right = r;
+}
+
+static void update_output(GbApu *a) {
+    int l, r;
+    mix(a, &l, &r);
     if (l != a->last_l) { add_delta(a, 0, l - a->last_l); a->last_l = l; }
     if (r != a->last_r) { add_delta(a, 1, r - a->last_r); a->last_r = r; }
 }
@@ -425,6 +431,13 @@ void gb_apu_set_output_filter(GbApu *a, int model) { set_filter_for(a, model); }
 void gb_apu_poke_wave(GbApu *a, int i, uint8_t v) {
     a->wave[i & 15] = v;
     if (a->write_hook) a->write_hook(a->write_user, a->clock, (uint16_t)(0xFF30 + (i & 15)), v);
+}
+
+void gb_apu_set_master(GbApu *a, uint8_t v) {
+    if (a->write_hook) a->write_hook(a->write_user, a->clock, 0xFF24, v);
+    if (!a->power) return;
+    a->regs[0x14] = v;
+    mix(a, &a->last_l, &a->last_r);          /* go on from here: no step in the output */
 }
 
 void gb_apu_init(GbApu *a, int sample_rate) {

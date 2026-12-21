@@ -747,7 +747,7 @@ static void apply_cmd(GbtPlayer *p, int ch, char cmd, int param, int from_table)
         else v->hop = (param & 15) + 1;
         break;
     case 'K': v->kill = param; break;
-    case 'M': wr(p, 0xFF24, param & 0x77); break;
+    case 'M': gbt_master(p, param); break;
     case 'O': v->pan = param & 3; update_pan(p); break;
     case 'P': v->bend_speed = (int8_t)param * 4; break;
     case 'R': v->retrig_every = param & 15; v->retrig_vol = param >> 4; v->retrig_count = 0; break;
@@ -952,7 +952,13 @@ void gbt_init_logged(GbtPlayer *p, const GbtSong *song, int sample_rate,
     for (int i = 0; i < 8; i++) gb_apu_render(&p->apu, tmp, 512);
 }
 
+void gbt_master(GbtPlayer *p, int nr50) {
+    nr50 &= 0x77;
+    if (p->apu.regs[0x14] != nr50) gb_apu_set_master(&p->apu, (uint8_t)nr50);
+}
+
 void gbt_play(GbtPlayer *p, int row) {
+    gbt_master(p, 0x77);                /* an M command lasts until the song is over */
     row = clampi(row, 0, GBT_SONG_ROWS - 1);
     for (int ch = 0; ch < GBT_CHANNELS; ch++) {
         GbtVoice *v = &p->v[ch];
@@ -976,6 +982,7 @@ void gbt_live(GbtPlayer *p, int on) {
         for (int ch = 0; ch < GBT_CHANNELS; ch++) {
             p->v[ch].active = 0; p->v[ch].queued = GBT_LIVE_NONE;
         }
+        gbt_master(p, 0x77);
         p->tempo = p->song->tempo;
         p->tick_samples_left = 0;
         p->playing = 1;
@@ -1015,6 +1022,7 @@ void gbt_mute(GbtPlayer *p, int ch, int muted) {
 
 void gbt_note(GbtPlayer *p, int ch, int note, int instr) {
     ch &= 3;
+    if (!p->playing) gbt_master(p, 0x77);
     if (instr >= 0 && instr < GBT_NUM_INSTR) load_instr(p, ch, instr);
     note_on(p, ch, clampi(note, 1, 127));
     voice_update(p, ch);                /* sound now, not at the next tick */

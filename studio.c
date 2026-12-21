@@ -120,7 +120,16 @@ static void note_text(int n, char *buf, size_t size) {
 static GbtSection *sec(void) { return &arr.sec[cur_sec]; }
 
 /* ---------------- the song the player hears ---------------- */
+static int has_master(const GbtSong *s) {
+    for (int i = 0; i < GBT_NUM_PHRASES; i++)
+        for (int k = 0; k < GBT_ROWS; k++) if (s->phrases[i].row[k].cmd == 'M') return 1;
+    for (int i = 0; i < GBT_NUM_TABLES; i++)
+        for (int k = 0; k < GBT_ROWS; k++) if (s->tables[i].cmd[0][k] == 'M' || s->tables[i].cmd[1][k] == 'M') return 1;
+    return 0;
+}
+
 static int rebuild(void) {
+    static int master;                           /* what plays sets the master volume */
     char err[160];
     if (gbt_arr_to_song(&arr, &song, err, sizeof err)) { say("%s", err); return -1; }
     heard = song;
@@ -130,7 +139,10 @@ static int rebuild(void) {
         one.norder = 1;
         gbt_arr_to_song(&one, &heard, err, sizeof err);
     }
+    int had = master;
+    master = has_master(&heard);
     if (audio_ok) s8a_sync();
+    if (audio_ok && had && !master) s8a_master(0x77);   /* the last one is gone: full volume again */
     return 0;
 }
 
@@ -657,6 +669,7 @@ static int fx_editor(Rect r, int id, char *cmd, uint8_t *param, int ch) {
             if (FX[k].cmd == 'C') *param = 0x47;                    /* a major chord */
             if (FX[k].cmd == 'V') *param = 0x42;
             if (FX[k].cmd == 'O') *param = 3;
+            if (FX[k].cmd == 'M') *param = 0x77;                    /* full: as it was */
             if (FX[k].cmd == 'T') *param = (uint8_t)song.tempo;
         }
         x += w + 4;

@@ -265,6 +265,43 @@ static void test_live(void) {
     CHECK(player.playing && player.v[0].active && player.v[0].song_row == 1, "live: queue restarts a stopped player");
 }
 
+/* the master volume (M) must not outlive the song, nor thump */
+static int peak(const int16_t *b, int frames) {
+    int top = 0;
+    for (int i = 0; i < frames * 2; i++) if (abs(b[i]) > top) top = abs(b[i]);
+    return top;
+}
+
+static void test_master(void) {
+    gbt_song_init(&song);
+    song.instr[0].envelope = 0xF0;
+    gbt_phrase(&song, 0, "--- -- ---  --- -- M00");
+    gbt_chain(&song, 0, "00 00");
+    gbt_song_rows(&song, 0, "00 -- -- --");
+    gbt_init(&player, &song, RATE);
+    gbt_note(&player, 0, 60, 0);
+    gbt_render(&player, buf, RATE / 10);
+    int full = peak(buf, RATE / 10);
+    gbt_stop(&player);
+    gbt_render(&player, buf, RATE);
+    gbt_play(&player, 0);
+    gbt_render(&player, buf, RATE);
+    CHECK(gb_apu_read(&player.apu, 0xFF24) == 0x00, "M00 sets the master volume");
+    CHECK(peak(buf, RATE) < 100, "M00 in a silent song is silent (peak %d)", peak(buf, RATE));
+    gbt_note(&player, 0, 60, 0);
+    gbt_render(&player, buf, RATE / 10);
+    CHECK(peak(buf, RATE / 10) < full / 4, "M00 is quiet");
+    gbt_stop(&player);
+    gbt_render(&player, buf, RATE);
+    gbt_note(&player, 0, 60, 0);
+    gbt_render(&player, buf, RATE / 10);
+    int again = peak(buf, RATE / 10);
+    CHECK(abs(again - full) < full / 10, "a note after the song is as loud as before (%d, %d)", again, full);
+    gb_apu_set_master(&player.apu, 0);
+    gbt_play(&player, 0);
+    CHECK(gb_apu_read(&player.apu, 0xFF24) == 0x77, "a song starts at full volume");
+}
+
 static void test_solo(void) {
     gbt_song_init(&song);
     song.instr[0].envelope = 0xF0;
@@ -1594,7 +1631,7 @@ int main(int argc, char **argv) {
     if (!write_golden) {
         test_registers(); test_power(); test_length(); test_zombie(); test_cgb_pcm();
         test_pitch(); test_table_zombie_volume(); test_kits(); test_kit_switch(); test_wav_loader();
-        test_random_z(); test_live(); test_song_format(); test_format2(); test_arrangement(); test_solo(); test_kit_edit(); test_stems();
+        test_random_z(); test_live(); test_master(); test_song_format(); test_format2(); test_arrangement(); test_solo(); test_kit_edit(); test_stems();
         test_midi_parser(); test_clock_sync(); test_gbs(); test_m3u(); test_inflate(); test_vgm(); test_export(); test_speech(); test_speech_english(); test_synth(); test_example(); test_cartridges(); test_video(); test_color(); test_saves(); test_states(); test_rip();
     }
     uint32_t dmg = render_hash(GB_MODEL_DMG), cgb = render_hash(GB_MODEL_CGB), gbs = gbs_hash();

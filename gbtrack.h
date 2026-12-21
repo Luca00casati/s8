@@ -335,6 +335,9 @@ void gbt_play_chain(GbtPlayer *p, int channel, int chain);
 void gbt_play_phrase(GbtPlayer *p, int channel, int phrase);
 void gbt_stop(GbtPlayer *p);                       /* soft-kills all notes */
 void gbt_mute(GbtPlayer *p, int channel, int muted);
+/* Master volume as in NR50 (0x77: full), until an M command or the next
+ * gbt_play(), which starts at full volume. */
+void gbt_master(GbtPlayer *p, int nr50);
 /* Play a note right now (jamming / sound effects). Works while stopped.
  * The note sounds immediately, not at the next tick. */
 void gbt_note(GbtPlayer *p, int channel, int note, int instr);
