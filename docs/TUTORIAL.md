@@ -121,7 +121,7 @@ the `Kits` page, choose a slot (C3, C#3...) and:
 
 - click `kick`, `snare`, `clap`... for a built-in drum;
 - `load .wav` for a sample of your own;
-- `say...` speaks words into it: English (`game over`) or, when a word comes
+- `say` speaks words into it: English (`game over`) or, when a word comes
   out wrong, phonemes (`G EY M  OW V ER`). The `pitch` slider sets the
   voice.
 

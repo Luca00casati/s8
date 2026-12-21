@@ -129,7 +129,7 @@ of its instruments. The same bars in two sections, or the same a few notes
 higher, are stored once.
 
 Click a note to choose it (ctrl+click: one more, shift+drag: all in a box)
-and drag it to move it; dragging its last step makes it longer or shorter.
+and drag it to move it; dragging its last step sideways makes it longer or shorter.
 The arrows move the chosen notes (shift: by an octave or a bar), `delete`
 removes them, `ctrl+c` / `ctrl+v` copy and paste them where the mouse is, and
 `ctrl+d` copies them right after themselves. Under the notes you give the
@@ -170,7 +170,7 @@ English goes through a dictionary of ~140 common words, then spelling
 rules (approximate: when a word sounds wrong, spell it in phonemes). Text
 in capitals made only of phonemes is used as phonemes.
 
-In the studio, `say...` on the Kits page speaks into the chosen slot, at the
+In the studio, `say` on the Kits page speaks into the chosen slot, at the
 pitch of the slider next to it; `play` plays it, and the piano roll shows
 the slot's name. The words are kept with the slot and saved in the `.s8`
 file (`say hello @160` in a kit). Phonemes: vowels `AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW`, and

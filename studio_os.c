@@ -95,8 +95,8 @@ void os_up(char *dir) {
 }
 
 void os_typed(const char *utf8, char *out, int size) {
-    wchar_t w[256];
-    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 256)
+    wchar_t w[1024];
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 1024)
         || !WideCharToMultiByte(CP_ACP, 0, w, -1, out, size, NULL, NULL)) out[0] = 0;
 }
 

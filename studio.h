@@ -20,7 +20,7 @@ typedef struct {
     int down, rdown;                          /* buttons held */
     int pressed, rpressed, released, rreleased;   /* this frame */
     int twice;                                /* the press is a double click's second */
-    int wheel;                                /* + up, - down */
+    int wheel, wheel_x;                                /* + up, - down */
     int shift, ctrl;
     int active;                               /* the widget being dragged, or 0 */
     int clicked_on;                           /* a widget took this frame's click */

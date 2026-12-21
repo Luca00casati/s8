@@ -33,6 +33,11 @@ int ui_init(Ui *ui, SDL_Renderer *r, int scale) {
 void ui_free(Ui *ui) { if (ui->font) SDL_DestroyTexture(ui->font); ui->font = NULL; }
 
 void ui_event(Ui *ui, const SDL_Event *e) {
+    if (e->type == SDL_KEYDOWN || e->type == SDL_KEYUP || e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEWHEEL) {
+        SDL_Keymod m = SDL_GetModState();         /* also with the mouse: a key let go in another window */
+        ui->shift = (m & KMOD_SHIFT) != 0;
+        ui->ctrl = (m & (KMOD_CTRL | KMOD_GUI)) != 0;
+    }
     switch (e->type) {
     case SDL_MOUSEMOTION: ui->mx = (int)(e->motion.x / ui->zoom); ui->my = (int)(e->motion.y / ui->zoom); break;
     case SDL_MOUSEBUTTONDOWN:
@@ -44,13 +49,7 @@ void ui_event(Ui *ui, const SDL_Event *e) {
         if (e->button.button == SDL_BUTTON_LEFT) { ui->down = 0; ui->released = 1; }
         if (e->button.button == SDL_BUTTON_RIGHT) { ui->rdown = 0; ui->rreleased = 1; }
         break;
-    case SDL_MOUSEWHEEL: ui->wheel += e->wheel.y; break;
-    case SDL_KEYDOWN: case SDL_KEYUP: {
-        SDL_Keymod m = SDL_GetModState();
-        ui->shift = (m & KMOD_SHIFT) != 0;
-        ui->ctrl = (m & (KMOD_CTRL | KMOD_GUI)) != 0;
-        break;
-    }
+    case SDL_MOUSEWHEEL: ui->wheel += e->wheel.y; ui->wheel_x += e->wheel.x; break;
     case SDL_WINDOWEVENT:
         if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) { ui->down = ui->rdown = 0; ui->active = 0; }
         break;
@@ -59,7 +58,7 @@ void ui_event(Ui *ui, const SDL_Event *e) {
 
 void ui_end_frame(Ui *ui) {
     ui->pressed = ui->rpressed = ui->released = ui->rreleased = 0;
-    ui->wheel = ui->twice = 0;
+    ui->wheel = ui->wheel_x = ui->twice = 0;
     ui->clicked_on = 0;
     if (!ui->down) ui->active = 0;
 }
@@ -131,7 +130,7 @@ int ui_button(Ui *ui, Rect r, const char *label, int on) {
 int ui_slider(Ui *ui, int id, Rect r, const char *label, int *v, int lo, int hi, const char *shown) {
     int old = *v, hover = ui_in(ui, r);
     if (hover && ui->pressed && !ui->clicked_on && !ui->active) { ui->active = id; ui->clicked_on = 1; }
-    if (ui->active == id && ui->down && r.w > 1) {
+    if (ui->active == id && (ui->down || ui->released) && r.w > 1) {   /* released: a tap within one frame */
         int n = lo + (int)(((long)(ui->mx - r.x) * (hi - lo) + r.w / 2) / (r.w - 1));
         *v = n < lo ? lo : n > hi ? hi : n;
     } else if (hover && ui->wheel && !ui->active) {
