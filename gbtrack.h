@@ -227,7 +227,7 @@ int  gbt_kit_copy(GbtSong *s, int kit, int slot, const GbtKit *from, int from_sl
  * load; a song is saved in s->format. A song that format 2 can't hold (it
  * runs out of phrases, say) is saved as format 1, so nothing is lost. */
 int  gbt_song_write(const GbtSong *s, FILE *f);           /* 0 or -1     */
-int  gbt_song_save(const GbtSong *s, const char *path);   /* 0 or -1     */
+int  gbt_song_save(const GbtSong *s, const char *path);   /* 0 or -1; written to PATH.tmp, then put in its place */
 /* Parse/load replace the whole song. Return 0, -1 if the file can't be
  * read, or the line number of the first error; `err` (may be NULL) gets a
  * message like "line 12: bad phrase row". */

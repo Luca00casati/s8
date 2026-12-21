@@ -183,6 +183,8 @@ size_t fwrite(const void *p, size_t s, size_t n, FILE *f) { (void)p; (void)s; (v
 int fseek(FILE *f, long o, int w) { (void)f; (void)o; (void)w; return -1; }
 long ftell(FILE *f) { (void)f; return -1; }
 int ferror(FILE *f) { (void)f; return 1; }
+int rename(const char *from, const char *to) { (void)from; (void)to; return -1; }
+int remove(const char *path) { (void)path; return -1; }
 int fputc(int c, FILE *f) { (void)c; (void)f; return EOF; }
 int fputs(const char *s, FILE *f) { (void)s; (void)f; return EOF; }
 int fprintf(FILE *f, const char *fmt, ...) { (void)f; (void)fmt; return 0; }

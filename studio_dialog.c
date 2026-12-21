@@ -11,13 +11,25 @@
 
 static struct {
     int save, replace;                           /* replace: asking to write over pick */
-    char ext[8];
+    char ext[32];                                /* one, or several: "wav gb"; a name gets the first */
     char dir[PATH_LEN];                          /* ends in a separator; "" lists the drives (Windows) */
     OsFile *f;
     int n, sel, top, rows;                       /* the list: files, the chosen one or -1, the first shown, how many fit */
     char name[256], err[96];
     char pick[PATH_LEN];
 } fd;
+
+static int has_ext(const char *name) {             /* one of fd.ext's */
+    const char *dot = strrchr(name, '.');
+    if (!dot) return 0;
+    for (const char *e = fd.ext; *e; ) {
+        size_t n = strcspn(e, " ");
+        if (strlen(dot + 1) == n && !SDL_strncasecmp(dot + 1, e, n)) return 1;
+        e += n;
+        while (*e == ' ') e++;
+    }
+    return 0;
+}
 
 static int is_sep(char c) { return c == '/' || (c == '\\' && OS_SEP == '\\'); }
 
@@ -107,9 +119,8 @@ static int accept_name(void) {
         if (!join(other, full, "", 1) && !go(other)) fd.name[0] = 0;
         return 0;
     }
-    snprintf(dotted, sizeof dotted, ".%s", fd.ext);
-    size_t n = strlen(full), e = strlen(dotted);
-    if ((fd.save || !kind) && (n < e || SDL_strcasecmp(full + n - e, dotted))) {
+    snprintf(dotted, sizeof dotted, ".%.*s", (int)strcspn(fd.ext, " "), fd.ext);
+    if ((fd.save || !kind) && !has_ext(full)) {
         if (join(other, full, dotted, 0)) return 0;
         memcpy(full, other, sizeof full);
         kind = os_kind(full);
@@ -170,7 +181,7 @@ static int draw_replace(Ui *ui, Rect area) {
 int fd_draw(Ui *ui, Rect area) {
     int h = ui->ch + 8, closed, opened = 0;
     if (fd.replace) return draw_replace(ui, area);
-    Rect r = ui_dialog(ui, area, 760, 520, fd.save ? "Save the song" : !strcmp(fd.ext, "s8") ? "Open a song" : "Load a sound", &closed);
+    Rect r = ui_dialog(ui, area, 760, 520, fd.save ? (strcmp(fd.ext, "s8") ? "Export the song: .wav, or .gb, .gbs, .vgm" : "Save the song") : !strcmp(fd.ext, "s8") ? "Open a song" : "Load a sound", &closed);
     if (closed) return -1;
 
     /* the folder */
@@ -199,7 +210,7 @@ int fd_draw(Ui *ui, Rect area) {
         ui_fill(ui, bar, C_PANEL);
         ui_fill(ui, rect(bar.x + 2, bar.y + (bar.h - kh) * fd.top / max, 8, kh), ui->active == 95 ? C_ON : C_HOVER);
     }
-    if (!fd.n) ui_textf(ui, list.x + 8, list.y + 6, C_DIM, "no .%s files here", fd.ext);
+    if (!fd.n) ui_textf(ui, list.x + 8, list.y + 6, C_DIM, "no %s files here", fd.ext);
     ui_clip(ui, &list);
     for (int i = fd.top; i < fd.n && i < fd.top + fd.rows; i++) {
         Rect it = rect(list.x, list.y + (i - fd.top) * row, list.w - bar_w, row);

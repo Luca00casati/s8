@@ -16,6 +16,7 @@ typedef struct {
     int cw, ch;                               /* a character cell */
     /* input, for this frame */
     int mx, my;                               /* mouse, in layout pixels */
+    float ratio;                              /* window pixels a mouse unit (2 on a Mac's Retina screen) */
     float zoom;                               /* window pixels a layout pixel: the text size */
     int down, rdown;                          /* buttons held */
     int pressed, rpressed, released, rreleased;   /* this frame */

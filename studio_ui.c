@@ -10,6 +10,7 @@ int ui_init(Ui *ui, SDL_Renderer *r, int scale) {
     ui->r = r;
     ui->scale = scale;
     ui->zoom = 1;
+    ui->ratio = 1;
     ui->cw = 6 * scale;
     ui->ch = 9 * scale;
     return 0;
@@ -86,9 +87,9 @@ void ui_event(Ui *ui, const SDL_Event *e) {
         ui->ctrl = (m & (KMOD_CTRL | KMOD_GUI)) != 0;
     }
     switch (e->type) {
-    case SDL_MOUSEMOTION: ui->mx = (int)(e->motion.x / ui->zoom); ui->my = (int)(e->motion.y / ui->zoom); break;
+    case SDL_MOUSEMOTION: ui->mx = (int)(e->motion.x * ui->ratio / ui->zoom); ui->my = (int)(e->motion.y * ui->ratio / ui->zoom); break;
     case SDL_MOUSEBUTTONDOWN:
-        ui->mx = (int)(e->button.x / ui->zoom); ui->my = (int)(e->button.y / ui->zoom);
+        ui->mx = (int)(e->button.x * ui->ratio / ui->zoom); ui->my = (int)(e->button.y * ui->ratio / ui->zoom);
         if (e->button.button == SDL_BUTTON_LEFT) { ui->down = 1; ui->pressed = 1; ui->twice = e->button.clicks == 2; }
         if (e->button.button == SDL_BUTTON_RIGHT) { ui->rdown = 1; ui->rpressed = 1; }
         break;

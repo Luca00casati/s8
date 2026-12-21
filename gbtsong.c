@@ -199,13 +199,31 @@ static void folder_of(const char *path, char *dir, size_t size) {
     snprintf(dir, size, "%.*s", (int)n, path);
 }
 
+#ifdef _WIN32
+__declspec(dllimport) int __stdcall MoveFileExA(const char *from, const char *to, unsigned long flags);
+#endif
+
+/* `from` in the place of `to`, in one step: `to` is either as it was or new */
+static int replace_file(const char *from, const char *to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, 0x1 | 0x8) ? 0 : -1;   /* MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH */
+#else
+    return rename(from, to) ? -1 : 0;
+#endif
+}
+
+/* written next to it first: a full disk or a crash while writing leaves the
+   file that was there */
 int gbt_song_save(const GbtSong *s, const char *path) {
-    char dir[512];
+    char dir[512], tmp[1100];
     folder_of(path, dir, sizeof dir);
-    FILE *f = fopen(path, "w");
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return -1;
+    FILE *f = fopen(tmp, "w");
     if (!f) return -1;
     int r = write_any(s, f, dir);
     if (fclose(f)) r = -1;
+    if (!r) r = replace_file(tmp, path);
+    if (r) remove(tmp);
     return r;
 }
 

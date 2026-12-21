@@ -20,7 +20,7 @@
  *        ctrl+a choose all, ctrl+c / ctrl+v copy and paste (at the mouse),
  *        ctrl+d copy them after themselves
  *        ctrl+z undo, ctrl+y redo, ctrl+o open, ctrl+s save,
- *        ctrl+shift+s save as, ctrl+n new song, ctrl and + - 0 (or the wheel) the text size
+ *        ctrl+shift+s save as, ctrl+e export, ctrl+n new song, ctrl and + - 0 (or the wheel) the text size
  * Pages: notes, tables (run by instruments or the A effect), grooves (the
  * timing of steps), synths (waves that change as a note plays), kits (drum
  * samples played on the wave channel).
@@ -923,7 +923,7 @@ static int save_to(const char *p) {
 
 /* the dialogs: one at a time, and nothing else takes the mouse or the keys */
 enum { DLG_NONE, DLG_UNSAVED, DLG_FILE };
-enum { FOR_SAVE, FOR_OPEN, FOR_WAV };
+enum { FOR_SAVE, FOR_OPEN, FOR_WAV, FOR_EXPORT };
 enum { THEN_NOTHING, THEN_NEW, THEN_OPEN, THEN_DROP, THEN_QUIT };
 static int dlg, file_for, then, quit;            /* then: what to do once the song is saved, or needn't be */
 static char dropped[1024];
@@ -938,7 +938,7 @@ static void dialog_close(void) {
 static void file_dialog(int what, const char *ext, const char *start) {
     dlg = DLG_FILE;
     file_for = what;
-    fd_open(what == FOR_SAVE, ext, start);
+    fd_open(what == FOR_SAVE || what == FOR_EXPORT, ext, start);
     SDL_StartTextInput();
 }
 
@@ -983,6 +983,39 @@ static void load_wav(const char *p) {
     edit_cancel();                                /* the sample that was there stays */
 }
 
+/* the song as a .wav, or as a ROM (.gb), .gbs or .vgm for players of Game Boy music */
+static void export_to(const char *p) {
+    char title[64];
+    const char *base = p;
+    for (const char *q = p; *q; q++) if (*q == '/' || *q == '\\') base = q + 1;
+    snprintf(title, sizeof title, "%s", base);
+    char *dot = strrchr(title, '.'), *ext = dot ? dot + 1 : title + strlen(title);
+    int r;
+    if (rebuild()) return;
+    if (!SDL_strcasecmp(ext, "gb")) r = gbt_export_rom(&song, p, title[0] ? title : "s8 song");
+    else if (!SDL_strcasecmp(ext, "gbs")) r = gbt_export_gbs(&song, p, title);
+    else if (!SDL_strcasecmp(ext, "vgm")) r = gbt_export_vgm(&song, p, title);
+    else {
+        int16_t *pcm;
+        int n = gbt_render_song(&song, RATE, GB_MODEL_DMG, 1, 0xF, &pcm);
+        r = n < 0 ? -1 : gbt_write_wav(p, pcm, n, RATE);
+        free(pcm);
+    }
+    if (dot) *dot = 0;
+    if (r) say("could not write %s", p);
+    else if (!SDL_strcasecmp(ext, "vgm") && gbt_song_uses_kits(&song)) say("exported %s (its drum kits sound wrong in a .vgm: .gbs and .gb play them)", p);
+    else say("exported %s", p);
+}
+
+static void export_dialog(void) {
+    char start[1100];
+    snprintf(start, sizeof start, "%s", path[0] ? path : "song.s8");
+    char *dot = strrchr(start, '.');
+    if (dot && dot > start && !strchr(dot, '/') && !strchr(dot, '\\')) *dot = 0;
+    strcat(start, ".wav");
+    file_dialog(FOR_EXPORT, "wav gb gbs vgm", start);
+}
+
 /* the file dialog's: 1 a file, -1 cancelled, 0 not yet */
 static void file_answer(int r) {
     if (!r) return;
@@ -991,7 +1024,8 @@ static void file_answer(int r) {
         if (!save_to(fd_path())) { go_on(); return; }
     } else if (r > 0 && file_for == FOR_OPEN) {
         if (!open_file(fd_path())) find_notes();
-    } else if (r > 0) load_wav(fd_path());
+    } else if (r > 0 && file_for == FOR_EXPORT) export_to(fd_path());
+    else if (r > 0) load_wav(fd_path());
     then = THEN_NOTHING;
 }
 
@@ -1138,21 +1172,24 @@ static void top_bar(int y0) {
     if (ui_button(&ui, rect(x, y, bw("Save"), h), "Save", 0)) { if (path[0]) save_to(path); else save_dialog(); }
     x += bw("Save") + 4;
     if (ui_button(&ui, rect(x, y, bw("Save as"), h), "Save as", 0)) save_dialog();
-    x += bw("Save as") + 20;
+    x += bw("Save as") + 4;
+    if (ui_button(&ui, rect(x, y, bw("Export"), h), "Export", 0)) export_dialog();
+    if (ui_in(&ui, rect(x, y, bw("Export"), h))) hint = "the song as a .wav, or a Game Boy ROM (.gb), .gbs or .vgm";
+    x += bw("Export") + (narrow ? 10 : 20);
     int playing_song = st.playing && !looping, playing_loop = st.playing && looping;
     if (ui_button(&ui, rect(x, y, bw("Stop"), h), playing_song ? "Stop" : "Play", playing_song)) { if (playing_song) stop(); else play_song(); }
     x += bw("Stop") + 4;
     const char *loop = narrow ? "Loop" : "Loop section";
     if (ui_button(&ui, rect(x, y, bw(loop), h), playing_loop && !narrow ? "Stop loop" : loop, playing_loop)) { if (playing_loop) stop(); else play_loop(); }
-    x += bw(loop) + 20;
-    int tempo = song.tempo, tw = narrow ? 130 : 170;
+    x += bw(loop) + (narrow ? 10 : 20);
+    int tempo = song.tempo, tw = narrow ? 72 : 170;
     if (ui_slider(&ui, 1, rect(x, y, tw, h), "Tempo", &tempo, 40, 255, NULL)) {
         edit_begin();
         song.tempo = tempo;
         edit_change();
         if (audio_ok) s8a_tempo(tempo);
     }
-    x += tw + 14;
+    x += tw + (narrow ? 4 : 14);
     if (ui_button(&ui, rect(x, y, bw("Undo"), h), "Undo", 0)) undo_redo(0);
     x += bw("Undo") + 4;
     if (ui_button(&ui, rect(x, y, bw("Redo"), h), "Redo", 0)) undo_redo(1);
@@ -1486,6 +1523,7 @@ static GbtStep move_from[GBT_SECTION_STEPS];
 static uint8_t move_sel[GBT_SECTION_STEPS];
 static int note_len = 4;                          /* steps a click makes a note last: as the last one dragged */
 static int drag_row, drag_ds, drag_dr, box_step, box_row;
+static int paint_last = -1;                         /* the step painted last: a fast drag fills the ones between */
 static int drag_hit, drag_press;                  /* the note grabbed; DRAG_LENGTH: the step pressed, -1 once it went to another */
 static int heard_note, heard_instr;               /* what the drag last played */
 static int key_down;                              /* the piano key the mouse is on, while it's down */
@@ -1713,6 +1751,7 @@ static void grid(Rect area) {
                 make_playing();
                 memset(selected, 0, sizeof selected);
                 drag = DRAG_PAINT;
+                paint_last = -1;
                 drag_instr = cur_instr[cur_ch] = list[row];
                 preview(instr_note(drag_instr), drag_instr);
             }
@@ -1744,11 +1783,12 @@ static void grid(Rect area) {
     } else if (over && ui.rpressed) {
         edit_begin();
         drag = drums ? DRAG_UNPAINT : DRAG_ERASE;
+        paint_last = -1;
         drag_instr = drums && nlist ? list[row] : GBT_NONE;
         ui.clicked_on = 1;
     }
     n = part_steps();                                 /* a click may have made the part play */
-    if (drag && (ui.down || ui.rdown)) {
+    if (drag && (ui.down || ui.rdown || ui.released || ui.rreleased)) {   /* released: a tap within one frame still counts */
         if (drag == DRAG_LENGTH) {                    /* straight up or down: its pitch, not its length */
             if (step != drag_press) drag_press = -1;
             else if (row != drag_row) grab(part, drag_step, step, drag_row);
@@ -1798,16 +1838,21 @@ static void grid(Rect area) {
                 break;
             }
         } else if ((drag == DRAG_PAINT || drag == DRAG_UNPAINT) && drag_instr != GBT_NONE) {
-            int has = part[step].note && instr_at(part, step) == drag_instr;
-            if (drag == DRAG_PAINT && !has) {
-                GbtStep put = { (uint8_t)instr_note(drag_instr), (uint8_t)drag_instr, 0, 0 };
-                static int with[GBT_SECTION_STEPS];
-                instruments_of(part, n, with);
-                part[step] = put;
-                with[step] = drag_instr;
-                keep_instruments(part, n, with);
-                edit_change();
-            } else if (drag == DRAG_UNPAINT && has) { clear_step(part, n, step); selected[step] = 0; edit_change(); }
+            int from = paint_last < 0 ? step : paint_last, way = step >= from ? 1 : -1;
+            for (int at = from; ; at += way) {
+                int has = part[at].note && instr_at(part, at) == drag_instr;
+                if (drag == DRAG_PAINT && !has) {
+                    GbtStep put = { (uint8_t)instr_note(drag_instr), (uint8_t)drag_instr, 0, 0 };
+                    static int with[GBT_SECTION_STEPS];
+                    instruments_of(part, n, with);
+                    part[at] = put;
+                    with[at] = drag_instr;
+                    keep_instruments(part, n, with);
+                    edit_change();
+                } else if (drag == DRAG_UNPAINT && has) { clear_step(part, n, at); selected[at] = 0; edit_change(); }
+                if (at == step) break;
+            }
+            paint_last = step;
         }
     }
     if (drag && !ui.down && !ui.rdown) {
@@ -2262,19 +2307,35 @@ static SDL_HitTestResult hit_test(SDL_Window *w, const SDL_Point *p, void *data)
             return l ? SDL_HITTEST_RESIZE_LEFT : r ? SDL_HITTEST_RESIZE_RIGHT : t ? SDL_HITTEST_RESIZE_TOP : SDL_HITTEST_RESIZE_BOTTOM;
         }
     }
-    if (p->y < bar_h() * ui.zoom && p->x < ww - 3 * BAR_BUTTON * ui.zoom) return SDL_HITTEST_DRAGGABLE;
+    if (p->y * ui.ratio < bar_h() * ui.zoom && p->x * ui.ratio < ww * ui.ratio - 3 * BAR_BUTTON * ui.zoom) return SDL_HITTEST_DRAGGABLE;
     return SDL_HITTEST_NORMAL;
 }
 
 /* the layout needs MIN_W x MIN_H; the text is never bigger than leaves it that */
 enum { MIN_W = 890, MIN_H = 470 };              /* and the title bar */
 
+/* how much bigger than a plain 96-dpi screen this one is: its pixels per
+   point (a Mac's Retina), or Windows' scale setting (125%, 150%...) */
+static float screen_scale(SDL_Window *w, float *ratio) {
+    int ww, wh, ow, oh;
+    float s = 1, dpi;
+    SDL_GetWindowSize(w, &ww, &wh);
+    SDL_GetRendererOutputSize(ui.r, &ow, &oh);
+    *ratio = ww > 0 ? (float)ow / ww : 1;
+#ifdef _WIN32
+    if (!SDL_GetDisplayDPI(SDL_GetWindowDisplayIndex(w), &dpi, NULL, NULL) && dpi > 100) s = dpi / 96;
+#else
+    (void)dpi;
+#endif
+    return s * *ratio;
+}
+
 static void draw(void) {
     int ow, oh, bar = bar_h(), min_h = MIN_H + bar;
     SDL_GetRendererOutputSize(ui.r, &ow, &oh);
-    float s = text_size / 100.0f, fit = (float)ow / MIN_W;
+    float base = screen_scale(window, &ui.ratio), s = text_size / 100.0f * base, fit = (float)ow / MIN_W;
     if ((float)oh / min_h < fit) fit = (float)oh / min_h;
-    biggest = (int)(fit * 100);
+    biggest = (int)(fit / base * 100);
     if (s > fit) s = fit;
     ui.zoom = s;                                  /* the mouse is scaled back with it */
     W = (int)(ow / s + 0.5f);
@@ -2376,6 +2437,7 @@ static void key(const SDL_KeyboardEvent *k) {
     if (ctrl) {
         if (c == SDLK_z) undo_redo(shift);
         else if (c == SDLK_y) undo_redo(1);
+        else if (c == SDLK_e) export_dialog();
         else if (c == SDLK_s && (shift || !path[0])) save_dialog();
         else if (c == SDLK_s) save_to(path);
         else if (c == SDLK_o) ask_then(THEN_OPEN);
@@ -2578,6 +2640,47 @@ static int selftest(const char *file, const char *tmp) {
         say_pitch = 110;
         cur_kit = 0;
     }
+    {                                                  /* the text size from the keys */
+        SDL_KeyboardEvent k;
+        SDL_zero(k);
+        biggest = 300;
+        k.keysym.mod = KMOD_LCTRL;
+        k.keysym.sym = SDLK_PLUS;
+        key(&k);
+        EXPECT(text_size == 110, "ctrl and +: bigger text");
+        k.keysym.sym = SDLK_KP_MINUS;
+        key(&k);
+        key(&k);
+        EXPECT(text_size == 90, "ctrl and -: smaller");
+        k.keysym.sym = SDLK_0;
+        key(&k);
+        EXPECT(text_size == 100, "ctrl+0: as it was");
+        biggest = 105;
+        k.keysym.sym = SDLK_EQUALS;
+        key(&k);
+        EXPECT(text_size == 100, "no bigger than the window has room for");
+    }
+    {                                                  /* an export of each kind */
+        static const char *const EXT[] = { "wav", "gb", "gbs", "vgm" };
+        for (int i = 0; i < 4; i++) {
+            char p[1100];
+            snprintf(p, sizeof p, "%s.%s", tmp, EXT[i]);
+            export_to(p);
+            FILE *e = fopen(p, "rb");
+            long size = 0;
+            if (e) { fseek(e, 0, SEEK_END); size = ftell(e); fclose(e); }
+            EXPECT(size > 100, EXT[i]);
+            remove(p);
+        }
+    }
+    {                                                  /* saved through a file beside it, which doesn't stay */
+        char t[1100];
+        snprintf(t, sizeof t, "%s.tmp", tmp);
+        int ok = !save_to(tmp) && !save_to(tmp);
+        FILE *e = fopen(t, "rb");
+        EXPECT(ok && !e, "saving twice leaves no .tmp");
+        if (e) fclose(e);
+    }
     {                                                  /* delete with nothing chosen */
         SDL_KeyboardEvent k;
         SDL_zero(k);
@@ -2683,7 +2786,7 @@ static int selftest(const char *file, const char *tmp) {
 /* the window no bigger than the screen's free area (less the taskbar), with
  * its title bar on the screen; roomy: with some of the screen left around it,
  * if the layout still fits */
-static void fit_screen(SDL_Window *win, int roomy) {
+static void fit_screen(SDL_Window *win, int roomy, float big) {
     int d = SDL_GetWindowDisplayIndex(win);
     SDL_Rect u;
     if (d < 0 || SDL_GetDisplayUsableBounds(d, &u)) return;
@@ -2693,8 +2796,8 @@ static void fit_screen(SDL_Window *win, int roomy) {
     SDL_GetWindowSize(win, &w, &h);
     int fw = u.w - left - right, fh = u.h - top - bottom;
     if (roomy) {
-        int rw = u.w * 85 / 100, rh = u.h * 85 / 100, min_h = ROOMY_H + bar_h();
-        if (w > rw) w = rw > ROOMY_W ? rw : ROOMY_W;
+        int rw = u.w * 85 / 100, rh = u.h * 85 / 100, min_w = (int)(ROOMY_W * big), min_h = (int)((ROOMY_H + bar_h()) * big);
+        if (w > rw) w = rw > min_w ? rw : min_w;
         if (h > rh) h = rh > min_h ? rh : min_h;
         SDL_SetWindowSize(win, w, h);
         SDL_SetWindowPosition(win, u.x + left + (fw - w) / 2, u.y + top + (fh - h) / 2);
@@ -2776,6 +2879,7 @@ int main(int argc, char **argv) {
     }
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+    SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");   /* sharp on a scaled screen: the studio scales itself */
     SDL_SetHint("SDL_BORDERLESS_RESIZABLE_STYLE", "1");   /* Windows: snapping and resizing without its title bar */
     SDL_Window *win = SDL_CreateWindow("s8 studio", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
                                        SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_HIDDEN);
@@ -2789,8 +2893,12 @@ int main(int argc, char **argv) {
     if (!ren || ui_init(&ui, ren, 2)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     if (shot_text >= 75 && shot_text <= 300) text_size = shot_text;   /* and leave the kept one alone */
     else if (!shot) load_text_size();
-    fit_screen(win, !sized);
-    SDL_SetWindowMinimumSize(win, 640, 400);
+    {
+        float ratio, big = screen_scale(win, &ratio) / ratio;   /* Windows' scale: sizes in pixels */
+        if (big > 1) SDL_SetWindowSize(win, (int)(win_w * big), (int)(win_h * big));
+        fit_screen(win, !sized, big);
+        SDL_SetWindowMinimumSize(win, (int)(640 * big), (int)(400 * big));
+    }
     SDL_ShowWindow(win);
     SDL_StopTextInput();
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);

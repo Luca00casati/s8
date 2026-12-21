@@ -15,6 +15,8 @@ size_t fwrite(const void *p, size_t size, size_t n, FILE *f);
 int    fseek(FILE *f, long off, int whence);
 long   ftell(FILE *f);
 int    ferror(FILE *f);
+int    rename(const char *from, const char *to);
+int    remove(const char *path);
 int    fputc(int c, FILE *f);
 int    fputs(const char *s, FILE *f);
 int    fprintf(FILE *f, const char *fmt, ...);

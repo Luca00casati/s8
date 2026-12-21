@@ -33,9 +33,17 @@ static int by_name(const void *a, const void *b) {      /* folders first */
     return c ? c : strcmp(x->name, y->name);
 }
 
+/* ext: one, or several with spaces between ("wav gb") */
 static int has_ext(const char *name, const char *ext) {
     const char *dot = strrchr(name, '.');
-    return dot && !SDL_strcasecmp(dot + 1, ext);
+    if (!dot) return 0;
+    for (const char *e = ext; *e; ) {
+        size_t n = strcspn(e, " ");
+        if (strlen(dot + 1) == n && !SDL_strncasecmp(dot + 1, e, n)) return 1;
+        e += n;
+        while (*e == ' ') e++;
+    }
+    return 0;
 }
 
 static int list_end(List *l, OsFile **out) {
