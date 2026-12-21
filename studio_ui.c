@@ -12,25 +12,72 @@ int ui_init(Ui *ui, SDL_Renderer *r, int scale) {
     ui->zoom = 1;
     ui->cw = 6 * scale;
     ui->ch = 9 * scale;
-    /* the font as one texture: glyph c at x = (c - 32) * 6 */
-    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 95 * 6, 8, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!s) return -1;
-    SDL_LockSurface(s);
-    for (int g = 0; g < 95; g++)
-        for (int y = 0; y < 7; y++)
-            for (int x = 0; x < 5; x++) {
-                Uint32 *px = (Uint32 *)((Uint8 *)s->pixels + (y + 1) * s->pitch) + g * 6 + x;
-                *px = FONT5X7[g][y] >> (4 - x) & 1 ? SDL_MapRGBA(s->format, 255, 255, 255, 255) : 0;
-            }
-    SDL_UnlockSurface(s);
-    ui->font = SDL_CreateTextureFromSurface(r, s);
-    SDL_FreeSurface(s);
-    if (!ui->font) return -1;
-    SDL_SetTextureBlendMode(ui->font, SDL_BLENDMODE_BLEND);
     return 0;
 }
 
-void ui_free(Ui *ui) { if (ui->font) SDL_DestroyTexture(ui->font); ui->font = NULL; }
+/* The font at the size it is drawn at, so it is sharp at any zoom: a texture
+   with the glyphs in one row, each pixel as white as the letter covers it.
+   A few are kept: the text's, and smaller ones for what has to fit. */
+typedef struct { SDL_Texture *t; float unit; int w, h; unsigned used; } Font;   /* unit: window pixels a font pixel */
+enum { N_FONTS = 16 };
+static Font fonts[N_FONTS];
+static unsigned uses;
+
+static float covered(float a, float b, int cell) {   /* how much of a..b lies in cell..cell + 1 */
+    float lo = a > cell ? a : (float)cell, hi = b < cell + 1 ? b : (float)(cell + 1);
+    return hi > lo ? hi - lo : 0;
+}
+
+static const Font *font_at(Ui *ui, float u) {
+    Font *f = &fonts[0];
+    for (int i = 0; i < N_FONTS; i++) {
+        if (fonts[i].t && fonts[i].unit == u) { fonts[i].used = ++uses; return &fonts[i]; }
+        if (fonts[i].used < f->used) f = &fonts[i];  /* the one not used for longest makes room */
+    }
+    f->used = ++uses;
+    if (f->t) SDL_DestroyTexture(f->t);
+    f->t = NULL;
+    f->unit = u;
+    f->w = (int)(6 * u + 0.999f);
+    f->h = (int)(8 * u + 0.999f);
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 95 * f->w, f->h, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!s) return NULL;
+    SDL_LockSurface(s);
+    for (int g = 0; g < 95; g++)
+        for (int y = 0; y < f->h; y++)
+            for (int x = 0; x < f->w; x++) {
+                float x0 = x / u, x1 = (x + 1) / u, y0 = y / u - 1, y1 = (y + 1) / u - 1, sum = 0;
+                for (int r = 0; r < 7; r++) {
+                    float part = covered(y0, y1, r);
+                    for (int c = 0; part > 0 && c < 5; c++)
+                        if (FONT5X7[g][r] >> (4 - c) & 1) sum += part * covered(x0, x1, c);
+                }
+                int a = (int)(sum * u * u * 255 + 0.5f);
+                ((Uint32 *)((Uint8 *)s->pixels + y * s->pitch))[g * f->w + x] = SDL_MapRGBA(s->format, 255, 255, 255, (Uint8)(a > 255 ? 255 : a));
+            }
+    SDL_UnlockSurface(s);
+    f->t = SDL_CreateTextureFromSurface(ui->r, s);
+    SDL_FreeSurface(s);
+    if (f->t) SDL_SetTextureBlendMode(f->t, SDL_BLENDMODE_BLEND);
+    return f->t ? f : NULL;
+}
+
+void ui_free(Ui *ui) {
+    (void)ui;
+    for (int i = 0; i < N_FONTS; i++) { if (fonts[i].t) SDL_DestroyTexture(fonts[i].t); fonts[i].t = NULL; }
+}
+
+/* layout pixels to the window's */
+static int px(const Ui *ui, int v) { float f = v * ui->zoom; return (int)(f < 0 ? f - 0.5f : f + 0.5f); }
+
+static SDL_Rect to_window(const Ui *ui, Rect r) {
+    SDL_Rect s = { px(ui, r.x), px(ui, r.y), 0, 0 };
+    s.w = px(ui, r.x + r.w) - s.x;
+    s.h = px(ui, r.y + r.h) - s.y;
+    if (r.w > 0 && s.w < 1) s.w = 1;                 /* a thin line stays */
+    if (r.h > 0 && s.h < 1) s.h = 1;
+    return s;
+}
 
 void ui_event(Ui *ui, const SDL_Event *e) {
     if (e->type == SDL_KEYDOWN || e->type == SDL_KEYUP || e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEWHEEL) {
@@ -70,35 +117,61 @@ static void color(Ui *ui, uint32_t rgb) {
 }
 
 void ui_fill(Ui *ui, Rect r, uint32_t rgb) {
-    SDL_Rect s = { r.x, r.y, r.w, r.h };
+    SDL_Rect s = to_window(ui, r);
     color(ui, rgb);
     SDL_RenderFillRect(ui->r, &s);
 }
 
 void ui_box(Ui *ui, Rect r, uint32_t rgb) {
-    SDL_Rect s = { r.x, r.y, r.w, r.h };
+    SDL_Rect s = to_window(ui, r);
     color(ui, rgb);
     SDL_RenderDrawRect(ui->r, &s);
 }
 
 void ui_clip(Ui *ui, const Rect *r) {
+    ui->right = r ? r->x + r->w : ui->w;
     if (!r) { SDL_RenderSetClipRect(ui->r, NULL); return; }
-    SDL_Rect s = { r->x, r->y, r->w, r->h };
+    SDL_Rect s = to_window(ui, *r);
     SDL_RenderSetClipRect(ui->r, &s);
 }
 
 int ui_text_w(const Ui *ui, const char *s) { return (int)strlen(s) * ui->cw; }
 
-int ui_text(Ui *ui, int x, int y, const char *s, uint32_t rgb) {
-    SDL_SetTextureColorMod(ui->font, (Uint8)(rgb >> 16), (Uint8)(rgb >> 8), (Uint8)rgb);
-    int x0 = x;
-    for (; *s; s++, x += ui->cw) {
-        unsigned c = (unsigned char)*s;
-        if (c <= 32 || c > 126) continue;
-        SDL_Rect from = { (int)(c - 32) * 6, 0, 6, 8 }, to = { x, y, 6 * ui->scale, 8 * ui->scale };
-        SDL_RenderCopy(ui->r, ui->font, &from, &to);
+int ui_text_fit(Ui *ui, int x, int y, int w, const char *s, uint32_t rgb) {
+    char cut[256];
+    int len = (int)strlen(s), full = len * ui->cw;
+    float u = ui->scale * ui->zoom, step = ui->cw * ui->zoom;   /* window pixels a font pixel, a letter */
+    if (full > w && len) {
+        float least = step * 0.5f, room = w * ui->zoom;
+        step = (float)(int)(room / len);             /* whole pixels: evenly spaced */
+        if (step < least) {                          /* too small to read: cut */
+            step = (float)(int)(least + 0.999f);
+            int fit = (int)(room / step);
+            if (fit < 1) return 0;
+            if (fit < len) {
+                snprintf(cut, sizeof cut, "%.*s%s", fit > 2 ? (fit < 250 ? fit : 250) - 2 : fit, s, fit > 2 ? ".." : "");
+                s = cut;
+            }
+        }
+        y += (int)(4 * (ui->scale - step / 6 / ui->zoom));   /* in the middle of the line */
+        u = step / 6;
     }
-    return x - x0;
+    const Font *f = font_at(ui, u);
+    if (!f) return 0;
+    SDL_SetTextureColorMod(f->t, (Uint8)(rgb >> 16), (Uint8)(rgb >> 8), (Uint8)rgb);
+    int n = 0, x0 = px(ui, x), y0 = px(ui, y);
+    for (; s[n]; n++) {
+        unsigned c = (unsigned char)s[n];
+        if (c <= 32 || c > 126) continue;
+        SDL_Rect from = { (int)(c - 32) * f->w, 0, f->w, f->h }, to = { x0 + (int)(n * step + 0.5f), y0, f->w, f->h };
+        SDL_RenderCopy(ui->r, f->t, &from, &to);
+    }
+    return (int)(n * step / ui->zoom + 0.5f);
+}
+
+int ui_text(Ui *ui, int x, int y, const char *s, uint32_t rgb) {
+    int len = (int)strlen(s), w = len * ui->cw, room = ui->right - x - 4;
+    return ui_text_fit(ui, x, y, len > 3 && room > 0 && w > room ? room : w, s, rgb);   /* the short ones are marks in the grid */
 }
 
 int ui_textf(Ui *ui, int x, int y, uint32_t rgb, const char *fmt, ...) {
@@ -111,12 +184,12 @@ int ui_textf(Ui *ui, int x, int y, uint32_t rgb, const char *fmt, ...) {
 }
 
 void ui_text_in(Ui *ui, Rect r, const char *s, uint32_t rgb) {
-    char buf[128];
-    int fit = r.w / ui->cw;
-    if (fit <= 0) return;
-    snprintf(buf, sizeof buf, "%s", s);
-    if ((int)strlen(buf) > fit && fit < (int)sizeof buf) buf[fit] = 0;
-    ui_text(ui, r.x + (r.w - ui_text_w(ui, buf)) / 2, r.y + (r.h - 8 * ui->scale) / 2, buf, rgb);
+    int w = ui_text_w(ui, s), room = r.w - 4;
+    if (w > room) {                                  /* smaller: how wide it gets, to centre it */
+        float step = (float)(int)(room * ui->zoom / (float)strlen(s));
+        w = step >= ui->cw * ui->zoom * 0.5f ? (int)(step * strlen(s) / ui->zoom) : room;
+        ui_text_fit(ui, r.x + (r.w - w) / 2, r.y + (r.h - 8 * ui->scale) / 2, room, s, rgb);
+    } else ui_text_fit(ui, r.x + (r.w - w) / 2, r.y + (r.h - 8 * ui->scale) / 2, w, s, rgb);
 }
 
 int ui_button(Ui *ui, Rect r, const char *label, int on) {
@@ -142,7 +215,7 @@ int ui_slider(Ui *ui, int id, Rect r, const char *label, int *v, int lo, int hi,
     char buf[64];
     if (shown) snprintf(buf, sizeof buf, "%s %s", label, shown);
     else snprintf(buf, sizeof buf, "%s %d", label, *v);
-    ui_text(ui, r.x + ui->cw / 2, r.y + (r.h - 8 * ui->scale) / 2, buf, C_TEXT);
+    ui_text_fit(ui, r.x + ui->cw / 2, r.y + (r.h - 8 * ui->scale) / 2, r.w - ui->cw / 2 - 3, buf, C_TEXT);
     return *v != old;
 }
 
@@ -173,7 +246,9 @@ void ui_field(Ui *ui, Rect r, const char *text) {
 }
 
 Rect ui_dialog(Ui *ui, Rect area, int w, int h, const char *title, int *closed) {
-    SDL_Rect all = { area.x, area.y, area.w, area.h };
+    SDL_Rect all = to_window(ui, area);
+    if (w > area.w - 8) w = area.w - 8;
+    if (h > area.h - 8) h = area.h - 8;
     int bar = ui->ch + 10;
     Rect r = rect(area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h);
     SDL_SetRenderDrawBlendMode(ui->r, SDL_BLENDMODE_BLEND);
@@ -182,7 +257,7 @@ Rect ui_dialog(Ui *ui, Rect area, int w, int h, const char *title, int *closed) 
     SDL_SetRenderDrawBlendMode(ui->r, SDL_BLENDMODE_NONE);
     ui_fill(ui, r, C_PANEL2);
     ui_fill(ui, rect(r.x, r.y, w, bar), C_PANEL);
-    ui_text(ui, r.x + 12, r.y + 6, title, C_TEXT);
+    ui_text_fit(ui, r.x + 12, r.y + 6, w - 60, title, C_TEXT);
     *closed = ui_icon(ui, 94, rect(r.x + w - 40, r.y, 40, bar), ICON_CLOSE, C_CLOSE);
     ui_fill(ui, rect(r.x, r.y + bar, w, 1), C_LINE);
     ui_box(ui, r, C_ACCENT);

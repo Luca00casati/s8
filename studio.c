@@ -20,7 +20,7 @@
  *        ctrl+a choose all, ctrl+c / ctrl+v copy and paste (at the mouse),
  *        ctrl+d copy them after themselves
  *        ctrl+z undo, ctrl+y redo, ctrl+o open, ctrl+s save,
- *        ctrl+shift+s save as, ctrl+n new song
+ *        ctrl+shift+s save as, ctrl+n new song, ctrl and + - 0 (or the wheel) the text size
  * Pages: notes, tables (run by instruments or the A effect), grooves (the
  * timing of steps), synths (waves that change as a note plays), kits (drum
  * samples played on the wave channel).
@@ -64,17 +64,19 @@ static GbtSong song;                             /* instruments etc.; chains bui
 static GbtSong heard;                            /* what the audio thread follows */
 static GbtArrangement arr;
 static char path[1024];                          /* "" = not saved yet */
-static int dirty;
+static int dirty;                                /* it isn't as in the file: state != saved */
+static unsigned state, saved, states;            /* every edit makes a new state; undo goes back to an old one */
 static int cur_sec, cur_ch, slot;                /* slot: the chosen place in the order */
 static int cur_instr[GBT_CHANNELS];
 static int top_note[GBT_CHANNELS] = { 84, 84, 72, 0 }, first_step;
 static int looping, octave = 5, muted[GBT_CHANNELS];
 static int audio_ok;
+static int maximized(void);
 static char msg[256];
 static Uint32 msg_until;
 static S8Status st;
 
-typedef struct { GbtArrangement arr; GbtSong *song; int cur_sec, slot; } Snap;
+typedef struct { GbtArrangement arr; GbtSong *song; int cur_sec, slot; unsigned state; } Snap;
 static Snap undo[UNDO_MAX], redo_[UNDO_MAX];
 static int nundo, nredo;
 static int editing, edit_changed;                /* inside a drag that edits */
@@ -95,7 +97,7 @@ typedef struct { int at, off, end, eff; GbtStep st; } Unit;   /* a note, the off
 static Unit nclip[GBT_SECTION_STEPS];             /* copied notes, from step 0 */
 static int nnclip;
 
-enum { PAGE_NOTES, PAGE_TABLES, PAGE_GROOVES, PAGE_SYNTHS, PAGE_KITS, N_PAGES };
+enum { PAGE_NOTES, PAGE_TABLES, PAGE_GROOVES, PAGE_SYNTHS, PAGE_KITS, PAGE_SONG, N_PAGES };
 static int page, cur_table, cur_groove, cur_synth = 1, cur_kit, cur_slot, say_pitch = 110;
 static int table_row = -1, table_col;
 static const char *hint;                          /* what the page says in the status line */
@@ -103,7 +105,12 @@ static int hover_step = -1;                       /* the step under the mouse, o
 static SDL_Window *window;
 static void find_notes(void);
 static Ui ui;
-static int W, H;
+static int W, H;                                 /* the window, in layout pixels */
+enum { ROOMY_W = 1100, ROOMY_H = 640 };          /* below: the sections on a page of their own; effects folded up */
+static int narrow, low;
+static int text_size = 100;                      /* percent; `biggest`: what this window has room for */
+static int biggest = 100;
+static const int TEXT_SIZE[] = { 75, 90, 100, 110, 125, 140, 150, 175, 200, 250, 300 };
 
 static void say(const char *fmt, ...) {
     va_list ap;
@@ -157,7 +164,7 @@ static int snap_take(Snap *s) {
     s->song = malloc(sizeof *s->song);
     if (!s->song || gbt_arr_copy(&s->arr, &arr)) { snap_free(s); return -1; }
     *s->song = song;
-    s->cur_sec = cur_sec; s->slot = slot;
+    s->cur_sec = cur_sec; s->slot = slot; s->state = state;
     return 0;
 }
 
@@ -166,6 +173,8 @@ static void snap_put(Snap *s) {
     song = *s->song;
     cur_sec = s->cur_sec < arr.nsec ? s->cur_sec : 0;
     slot = s->slot;
+    state = s->state;
+    dirty = state != saved;
 }
 
 static void push(Snap *stack, int *n, Snap *s) {
@@ -191,6 +200,7 @@ static void edit_change(void) {
         return;
     }
     edit_changed = 1;
+    state = ++states;
     dirty = 1;
 }
 
@@ -213,7 +223,6 @@ static void undo_redo(int redo) {
     Snap *s = &from[--*nf];
     snap_put(s);
     snap_free(s);
-    dirty = 1;
     rebuild();
     if (audio_ok && song.tempo != tempo) s8a_tempo(song.tempo);
 }
@@ -682,6 +691,9 @@ static void fx_text(char cmd, uint8_t param, char *buf, size_t size) {
     else snprintf(buf, size, "%c%02X %s", cmd, param, f ? f->name : "");
 }
 
+static int fx_open;                               /* low window: the list of effects is shown */
+static int fx_values;                             /* fx_editor: only the value */
+
 /* how high fx_editor is, w wide */
 static int fx_height(int w) {
     int h = ui.ch + 6, x = 60, rows = 1;
@@ -698,12 +710,13 @@ static int fx_editor(Rect r, int id, char *cmd, uint8_t *param, int ch) {
     int h = ui.ch + 6, x = r.x, y = r.y;
     char c0 = *cmd;
     uint8_t p0 = *param;
-    if (ui_button(&ui, rect(x, y, 56, h), "none", !*cmd)) { *cmd = 0; *param = 0; }
+    if (!fx_values && ui_button(&ui, rect(x, y, 56, h), "none", !*cmd)) { *cmd = 0; *param = 0; fx_open = 0; }
     x += 60;
-    for (int k = 0; k < N_FX; k++) {
+    for (int k = 0; k < N_FX && !fx_values; k++) {
         int w = ui_text_w(&ui, FX[k].name) + 12;
         if (x + w > r.x + r.w) { x = r.x; y += h + 4; }
         if (ui_button(&ui, rect(x, y, w, h), FX[k].name, *cmd == FX[k].cmd)) {
+            fx_open = 0;
             *cmd = FX[k].cmd;
             *param = (uint8_t)(FX[k].kind == FX_NIB ? 0x00 : FX[k].lo < 0 ? 0 : FX[k].lo);
             if (FX[k].cmd == 'C') *param = 0x47;                    /* a major chord */
@@ -719,7 +732,7 @@ static int fx_editor(Rect r, int id, char *cmd, uint8_t *param, int ch) {
         }
         x += w + 4;
     }
-    y += h + 8;
+    if (!fx_values) y += h + 8;
     x = r.x;
     const Fx *f = fx_of(*cmd);
     if (f) {
@@ -781,7 +794,16 @@ static void fx_strip(Rect r) {
     note_text(part[first].note, nm, sizeof nm);
     if (count == 1) ui_textf(&ui, r.x + 8, r.y + 6, C_TEXT, "%s, bar %d step %d:", nm, first / STEPS + 1, first % STEPS + 1);
     else ui_textf(&ui, r.x + 8, r.y + 6, C_TEXT, "%d notes:", count);
-    if (fx_editor(rect(r.x + 8, r.y + ui.ch + 10, r.w - 16, r.h - ui.ch - 10), 30, &c, &prm, cur_ch)) {
+    if (low) {                                    /* the effects' names only when asked for */
+        const Fx *f = fx_of(c);
+        char label[40];
+        snprintf(label, sizeof label, "effect: %s", f ? f->name : "none");
+        if (ui_button(&ui, rect(r.x + r.w - 220, r.y + 3, 212, ui.ch + 4), label, fx_open)) fx_open = !fx_open;
+    }
+    fx_values = low && !fx_open;
+    int changed = fx_editor(rect(r.x + 8, r.y + ui.ch + 12, r.w - 16, r.h - ui.ch - 12), 30, &c, &prm, cur_ch);
+    fx_values = 0;
+    if (changed) {
         edit_begin();
         for (int i = 0; i < n; i++) if (selected[i] && part[i].note) { part[i].cmd = c; part[i].param = prm; }
         edit_change();
@@ -827,6 +849,7 @@ static void after_open(void) {
         cur_instr[ch] = n ? list[0] : GBT_NONE;
     }
     undo_clear();
+    state = saved = ++states;
     dirty = 0;
     if (audio_ok) s8a_stop();
     looping = 0;
@@ -892,6 +915,7 @@ static int save_to(const char *p) {
     song.format = 2;
     if (gbt_song_save(&song, p)) { say("could not write %s", p); return -1; }
     snprintf(path, sizeof path, "%s", p);
+    saved = state;
     dirty = 0;
     say("saved %s", p);
     return 0;
@@ -1075,6 +1099,35 @@ static int drag, drag_step, drag_instr, drag_step_was;
 
 static int bw(const char *label) { return ui_text_w(&ui, label) + 20; }
 
+static char size_file[1024];                      /* where the text size is kept, or "" */
+
+static void set_text_size(int by) {               /* +1 bigger, -1 smaller, 0: 100% */
+    int n = (int)(sizeof TEXT_SIZE / sizeof TEXT_SIZE[0]), now = text_size < biggest ? text_size : biggest, want = 100;
+    if (by > 0) { want = 0; for (int i = 0; i < n && !want; i++) if (TEXT_SIZE[i] > now) want = TEXT_SIZE[i]; }
+    if (by < 0) { want = TEXT_SIZE[0]; for (int i = 0; i < n; i++) if (TEXT_SIZE[i] < now) want = TEXT_SIZE[i]; }
+    if (by > 0 && (!want || want > biggest)) {
+        say(want && !maximized() ? "that is the biggest text this window has room for: make it bigger" : "that is the biggest text there is room for");
+        return;
+    }
+    text_size = want;
+    say("text size %d%%", text_size);
+    FILE *f = size_file[0] ? fopen(size_file, "w") : NULL;
+    if (f) { fprintf(f, "%d\n", text_size); fclose(f); }
+}
+
+static void load_text_size(void) {
+    char *dir = SDL_GetPrefPath("s8", "studio");
+    if (!dir) return;
+    char full[1024], *p = full;
+    snprintf(full, sizeof full, "%stext-size", dir);
+    SDL_free(dir);
+    os_typed(p, size_file, sizeof size_file);
+    FILE *f = fopen(size_file, "r");
+    int v;
+    if (f && fscanf(f, "%d", &v) == 1 && v >= 75 && v <= 300) text_size = v;
+    if (f) fclose(f);
+}
+
 static void top_bar(int y0) {
     int y = y0 + 6, h = ui.ch + 8, x = 8;
     ui_fill(&ui, rect(0, y0, W, h + 12), C_PANEL);
@@ -1089,21 +1142,25 @@ static void top_bar(int y0) {
     int playing_song = st.playing && !looping, playing_loop = st.playing && looping;
     if (ui_button(&ui, rect(x, y, bw("Stop"), h), playing_song ? "Stop" : "Play", playing_song)) { if (playing_song) stop(); else play_song(); }
     x += bw("Stop") + 4;
-    if (ui_button(&ui, rect(x, y, bw("Loop section"), h), playing_loop ? "Stop loop" : "Loop section", playing_loop)) { if (playing_loop) stop(); else play_loop(); }
-    x += bw("Loop section") + 20;
-    int tempo = song.tempo;
-    if (ui_slider(&ui, 1, rect(x, y, 170, h), "Tempo", &tempo, 40, 255, NULL)) {
+    const char *loop = narrow ? "Loop" : "Loop section";
+    if (ui_button(&ui, rect(x, y, bw(loop), h), playing_loop && !narrow ? "Stop loop" : loop, playing_loop)) { if (playing_loop) stop(); else play_loop(); }
+    x += bw(loop) + 20;
+    int tempo = song.tempo, tw = narrow ? 130 : 170;
+    if (ui_slider(&ui, 1, rect(x, y, tw, h), "Tempo", &tempo, 40, 255, NULL)) {
         edit_begin();
         song.tempo = tempo;
         edit_change();
         if (audio_ok) s8a_tempo(tempo);
     }
-    x += 184;
+    x += tw + 14;
     if (ui_button(&ui, rect(x, y, bw("Undo"), h), "Undo", 0)) undo_redo(0);
     x += bw("Undo") + 4;
     if (ui_button(&ui, rect(x, y, bw("Redo"), h), "Redo", 0)) undo_redo(1);
     x += bw("Redo") + 16;
-    ui_text(&ui, x, y + 4, audio_ok ? "" : "no sound device", C_WARN);
+    int smaller = ui_button(&ui, rect(W - 96, y, bw("A-"), h), "A-", 0), bigger = ui_button(&ui, rect(W - 50, y, bw("A+"), h), "A+", 0);
+    if (ui_in(&ui, rect(W - 96, y, 92, h))) hint = "the size of the text (ctrl and + or -, ctrl+0: normal, or ctrl and the wheel)";
+    if (smaller || bigger) set_text_size(bigger ? 1 : -1);
+    if (!audio_ok && x + 15 * ui.cw < W - 100) ui_text(&ui, x, y + 4, "no sound device", C_WARN);
 }
 
 /* a list with more rows than fit: the wheel moves it, and a newly chosen row
@@ -1123,6 +1180,39 @@ static int list_top(Rect r, int n, int fit, int sel, int *top, int *sel_was) {
         ui_fill(&ui, rect(r.x + r.w + 2, r.y + (r.h - kh) * *top / (n - fit), 3, kh), C_DIM);
     }
     return *top;
+}
+
+/* What is higher than its place (big text, a low window): drawn whole, moved
+   up by *top, with a bar beside it. Returns where to draw it. */
+static int scroll_mx, scroll_my, scroll_masked;
+static Rect scroll_begin(Rect view, int need, int id, int *top) {
+    Rect r = view;
+    int max = need - view.h;
+    if (max <= 0) *top = 0;
+    else {
+        Rect bar = rect(view.x + view.w - 8, view.y, 8, view.h);
+        int kh = view.h * view.h / need;
+        if (ui_in(&ui, bar) && ui.pressed && !ui.clicked_on) { ui.active = id; ui.clicked_on = 1; }
+        if (ui.active == id) *top = (ui.my - bar.y - kh / 2) * max / (bar.h - kh);
+        if (ui_in(&ui, view) && ui.wheel) { *top -= ui.wheel * 40; ui.wheel = 0; }   /* the page, not the slider under the mouse */
+        if (*top > max) *top = max;
+        if (*top < 0) *top = 0;
+        ui_fill(&ui, bar, C_PANEL2);
+        ui_fill(&ui, rect(bar.x + 1, bar.y + (bar.h - kh) * *top / max, 6, kh), ui.active == id ? C_ACCENT : C_DIM);
+        r = rect(view.x, view.y - *top, view.w - 10, need);
+        view.w -= 10;
+    }
+    scroll_mx = ui.mx;
+    scroll_my = ui.my;
+    scroll_masked = !ui_in(&ui, view) && !ui.active;
+    if (scroll_masked) ui.mx = ui.my = -10000;    /* what is scrolled out of view can't be clicked */
+    ui_clip(&ui, &view);
+    return r;
+}
+
+static void scroll_end(void) {
+    if (scroll_masked) { ui.mx = scroll_mx; ui.my = scroll_my; }
+    ui_clip(&ui, NULL);
 }
 
 static void order_strip(int y0) {
@@ -1303,7 +1393,7 @@ static void instrument_panel(Rect r) {
                 if (ui_slider(&ui, 16, rect(x, y, w, h), "Speed: ticks a wave", &speed, 1, 32, NULL)) { edit_begin(); in->wave_speed = (uint8_t)speed; }
                 y += h + 6;
                 for (int k = 0; k < 3; k++)
-                    if (ui_button(&ui, rect(x + k * (w / 3), y, w / 3 - 4, h), LOOP[k], in->wave_loop == k)) { edit_begin(); in->wave_loop = (uint8_t)k; }
+                    if (ui_button(&ui, rect(x + k * (w * 3 / 10), y, k < 2 ? w * 3 / 10 - 4 : w * 4 / 10, h), LOOP[k], in->wave_loop == k)) { edit_begin(); in->wave_loop = (uint8_t)k; }
                 y += h + 8;
             }
         }
@@ -1380,7 +1470,8 @@ static void channel_tabs(int x, int y, int w) {
         Rect r = rect(x + ch * (tw + 6), y, tw - 34, h);
         const char *what = sec()->part[ch] == GBT_PART_RESTART ? " (restarts)" : sec()->part[ch] == GBT_PART_SILENT ? " -" : "";
         char label[40];
-        snprintf(label, sizeof label, "%d %s%s", ch + 1, CH_NAME[ch], what);
+        if (narrow) snprintf(label, sizeof label, "%s%s", CH_NAME[ch], what);
+        else snprintf(label, sizeof label, "%d %s%s", ch + 1, CH_NAME[ch], what);
         if (ui_button(&ui, r, label, ch == cur_ch)) cur_ch = ch;
         if (st.ch[ch].sounding && !muted[ch]) ui_fill(&ui, rect(r.x, r.y + r.h - 3, r.w, 3), C_ACCENT);
         if (ui_button(&ui, rect(r.x + r.w + 2, y, 30, h), "M", muted[ch])) {
@@ -1450,6 +1541,15 @@ static void grid(Rect area) {
             int w = g.w * vis_steps / n;
             first_step = ((ui.mx - g.x - w / 2) * (n - vis_steps) + (g.w - w) / 2) / (g.w - w);
         }
+    }
+    {   /* the music leaves the view (or begins outside it): turn the page */
+        static int in_view, was_here;
+        int at_step, at = playing_at(&at_step);
+        int here = (at == -2 || (at >= 0 && at < arr.norder && arr.order[at] == cur_sec)) && at_step < n;
+        int in = here && at_step >= first_step && at_step < first_step + vis_steps;
+        if (here && !in && (in_view || !was_here) && !drag && ui.active != 96) { first_step = at_step / 4 * 4; in = 1; }
+        in_view = in;                             /* scrolled away by hand: it stays there */
+        was_here = here;
     }
     if (first_step > n - vis_steps) first_step = n - vis_steps;
     if (first_step < 0) first_step = 0;
@@ -1761,7 +1861,7 @@ static void tables_page(Rect r) {
         ui_textf(&ui, x, yy + (rh - 16) / 2, C_DIM, "%X", i);
         if (ui_slider(&ui, 100 + i * 2, rect(x + 24, yy, vw - 6, rh), "volume", &v, -1, 15, v < 0 ? "-" : NULL)) { edit_begin(); tb->vol[i] = (uint8_t)(v < 0 ? GBT_NONE : v); }
         snprintf(shown, sizeof shown, "%+d", tr);
-        if (ui_slider(&ui, 101 + i * 2, rect(x + 24 + vw, yy, tw - 6, rh), tw < 200 ? "transp" : "transpose", &tr, -24, 24, shown)) { edit_begin(); tb->transpose[i] = (int8_t)tr; }
+        if (ui_slider(&ui, 101 + i * 2, rect(x + 24 + vw, yy, tw - 6, rh), "transpose", &tr, -24, 24, shown)) { edit_begin(); tb->transpose[i] = (int8_t)tr; }
         for (int c = 0; c < 2; c++) {
             char label[24];
             fx_text(tb->cmd[c][i], tb->param[c][i], label, sizeof label);
@@ -2065,26 +2165,26 @@ static void kits_page(Rect r) {
 }
 
 static void page_tabs(int x, int y) {
-    static const char *const PAGE[N_PAGES] = { "Notes", "Tables", "Grooves", "Synths", "Kits" };
-    int h = ui.ch + 8;
-    for (int k = 0; k < N_PAGES; k++) {
-        if (ui_button(&ui, rect(x, y, bw(PAGE[k]) + 10, h), PAGE[k], page == k)) page = k;
-        x += bw(PAGE[k]) + 14;
+    static const char *const PAGE[N_PAGES] = { "Notes", "Tables", "Grooves", "Synths", "Kits", "Song" };
+    int h = ui.ch + 8, more = narrow ? 0 : 10;
+    for (int k = 0; k < (narrow ? N_PAGES : PAGE_SONG); k++) {   /* Song: the sections, when there is no room beside */
+        if (ui_button(&ui, rect(x, y, bw(PAGE[k]) + more, h), PAGE[k], page == k)) page = k;
+        x += bw(PAGE[k]) + more + 4;
     }
 }
 
 static void section_tools(int x, int y) {
+    const char *copy = narrow ? "copy" : "copy part", *paste = narrow ? "paste" : "paste part";
     int h = ui.ch + 8;
-    ui_textf(&ui, x, y + 4, C_TEXT, "%s", sec()->name);
-    x += ui_text_w(&ui, sec()->name) + 20;
-    if (ui_button(&ui, rect(x, y, bw("copy part"), h), "copy part", 0)) {
+    x += ui_text_fit(&ui, x, y + 4, narrow ? 100 : 130, sec()->name, C_TEXT) + 20;
+    if (ui_button(&ui, rect(x, y, bw(copy), h), copy, 0)) {
         clip_len = part_steps();
         memcpy(clip, sec()->step[cur_ch], sizeof clip);
         if (sec()->part[cur_ch] != GBT_PART_PLAY) clip_len = 0;
         say(clip_len ? "copied %s's %s" : "%s has nothing on %s", sec()->name, CH_NAME[cur_ch]);
     }
-    x += bw("copy part") + 4;
-    if (ui_button(&ui, rect(x, y, bw("paste part"), h), "paste part", 0)) {
+    x += bw(copy) + 4;
+    if (ui_button(&ui, rect(x, y, bw(paste), h), paste, 0)) {
         if (!clip_len) { say("copy a part first"); return; }
         GbtSection *s = sec();
         edit_begin();
@@ -2093,7 +2193,7 @@ static void section_tools(int x, int y) {
         s->length[cur_ch] = (uint8_t)s->bars;
         edit_change(); edit_done();
     }
-    x += bw("paste part") + 4;
+    x += bw(paste) + 4;
     if (ui_button(&ui, rect(x, y, bw("clear"), h), "clear", 0)) {
         GbtSection *s = sec();
         edit_begin();
@@ -2134,13 +2234,12 @@ static int bar_h(void) { return own_bar ? ui.ch + 10 : 0; }
 static int maximized(void) { return (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0; }
 
 static void title_bar(void) {
-    int h = bar_h(), x = W - 3 * BAR_BUTTON, fit = (x - 20) / ui.cw;
+    int h = bar_h(), x = W - 3 * BAR_BUTTON;
     char t[1100];
     if (!h) return;
     title_text(t, sizeof t);
-    if (fit < (int)sizeof t) t[fit < 0 ? 0 : fit] = 0;
     ui_fill(&ui, rect(0, 0, W, h), C_BG);
-    ui_text(&ui, 10, 6, t, SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS ? C_TEXT : C_DIM);
+    ui_text_fit(&ui, 10, 6, x - 20, t, SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS ? C_TEXT : C_DIM);
     if (ui_icon(&ui, 91, rect(x, 0, BAR_BUTTON, h), ICON_MIN, C_HOVER)) bar_did = BAR_MIN;
     if (ui_icon(&ui, 92, rect(x + BAR_BUTTON, 0, BAR_BUTTON, h), maximized() ? ICON_RESTORE : ICON_MAX, C_HOVER)) bar_did = BAR_MAX;
     if (ui_icon(&ui, 93, rect(x + 2 * BAR_BUTTON, 0, BAR_BUTTON, h), ICON_CLOSE, C_CLOSE)) ask_then(THEN_QUIT);
@@ -2167,19 +2266,23 @@ static SDL_HitTestResult hit_test(SDL_Window *w, const SDL_Point *p, void *data)
     return SDL_HITTEST_NORMAL;
 }
 
-/* the layout needs MIN_W x MIN_H; a smaller window shows it scaled down */
-enum { MIN_W = 1100, MIN_H = 640 };              /* and the title bar */
+/* the layout needs MIN_W x MIN_H; the text is never bigger than leaves it that */
+enum { MIN_W = 890, MIN_H = 470 };              /* and the title bar */
 
 static void draw(void) {
     int ow, oh, bar = bar_h(), min_h = MIN_H + bar;
     SDL_GetRendererOutputSize(ui.r, &ow, &oh);
-    float s = 1;
-    if (ow < MIN_W) s = (float)ow / MIN_W;
-    if (oh < min_h && (float)oh / min_h < s) s = (float)oh / min_h;
-    SDL_RenderSetScale(ui.r, s, s);
-    ui.zoom = s;                                  /* and the mouse scaled back */
-    W = s < 1 ? (int)(ow / s + 0.5f) : ow;
-    H = s < 1 ? (int)(oh / s + 0.5f) : oh;
+    float s = text_size / 100.0f, fit = (float)ow / MIN_W;
+    if ((float)oh / min_h < fit) fit = (float)oh / min_h;
+    biggest = (int)(fit * 100);
+    if (s > fit) s = fit;
+    ui.zoom = s;                                  /* the mouse is scaled back with it */
+    W = (int)(ow / s + 0.5f);
+    H = (int)(oh / s + 0.5f);
+    ui.w = ui.right = W;
+    narrow = W < ROOMY_W;
+    low = H < ROOMY_H + bar;
+    if (!narrow && page == PAGE_SONG) page = PAGE_NOTES;
     ui_fill(&ui, rect(0, 0, W, H), C_BG);
     title_bar();
     int modal = entry || dlg;                     /* a dialog has the mouse: the rest sees it nowhere */
@@ -2193,14 +2296,24 @@ static void draw(void) {
     int top = bar + ui.ch + 20;
     top_bar(bar);
     order_strip(top);
-    int y = top + ui.ch + 26, side = 200, right = 330;
-    section_list(rect(0, y, side, H - y - ui.ch - 8));
-    instrument_panel(rect(W - right, y, right, H - y - ui.ch - 8));
+    int y = top + ui.ch + 26, side = narrow ? 0 : 200, right = narrow ? 310 : 330;
+    if (!narrow) section_list(rect(0, y, side, H - y - ui.ch - 8));
+    {
+        static int down;                          /* how far it is scrolled */
+        int list[GBT_NUM_INSTR], rows = instr_list(cur_ch, list);
+        Rect view = rect(W - right, y, right, H - y - ui.ch - 8);
+        int need = 32 + (cur_ch == GBT_WAV ? 380 : 300);
+        if (view.h < need + 3 * (ui.ch + 10)) need += (rows > 3 ? rows : 3) * (ui.ch + 10); else need = 0;
+        ui_fill(&ui, view, C_PANEL);
+        Rect in = scroll_begin(view, need, 98, &down);
+        instrument_panel(in);
+        scroll_end();
+    }
     int cx = side + 10, cw = W - side - right - 20, bottom = H - ui.ch - 14;
     page_tabs(cx, y + 6);
     y += ui.ch + 20;
     if (page == PAGE_NOTES) {
-        int fxh = ui.ch + 10 + fx_height(cw - 16) + 6;
+        int fxh = ui.ch + 12 + (low && !fx_open ? ui.ch + 6 : fx_height(cw - 16)) + 6;
         channel_tabs(cx, y + 2, cw);
         section_tools(cx, y + ui.ch + 18);
         y += 2 * ui.ch + 36;
@@ -2209,12 +2322,14 @@ static void draw(void) {
         ui_clip(&ui, &fr);
         fx_strip(fr);
     } else {
-        Rect pr = rect(cx, y, cw, bottom - y);
-        ui_clip(&ui, &pr);
-        if (page == PAGE_TABLES) tables_page(pr);
+        static int down[N_PAGES];
+        Rect pr = scroll_begin(rect(cx, y, cw, bottom - y), page == PAGE_SONG ? 0 : 464, 97, &down[page]);
+        if (page == PAGE_SONG) section_list(pr);
+        else if (page == PAGE_TABLES) tables_page(pr);
         else if (page == PAGE_GROOVES) grooves_page(pr);
         else if (page == PAGE_SYNTHS) synths_page(pr);
         else kits_page(pr);
+        scroll_end();
     }
     ui_clip(&ui, NULL);
     /* status line */
@@ -2236,6 +2351,9 @@ static void draw(void) {
 static void key(const SDL_KeyboardEvent *k) {
     SDL_Keycode c = k->keysym.sym;
     int ctrl = (k->keysym.mod & (KMOD_CTRL | KMOD_GUI)) != 0, shift = (k->keysym.mod & KMOD_SHIFT) != 0;
+    if (ctrl && (c == SDLK_PLUS || c == SDLK_EQUALS || c == SDLK_KP_PLUS)) { set_text_size(1); return; }
+    if (ctrl && (c == SDLK_MINUS || c == SDLK_KP_MINUS)) { set_text_size(-1); return; }
+    if (ctrl && (c == SDLK_0 || c == SDLK_KP_0 || k->keysym.scancode == SDL_SCANCODE_0)) { set_text_size(0); return; }
     if (entry) {
         if (c == SDLK_RETURN || c == SDLK_KP_ENTER) finish_entry(1);
         else if (c == SDLK_ESCAPE) finish_entry(0);
@@ -2273,7 +2391,7 @@ static void key(const SDL_KeyboardEvent *k) {
         } else if (c == SDLK_d) duplicate();
         return;
     }
-    if (c == SDLK_TAB) { page = (page + 1) % N_PAGES; return; }
+    if (c == SDLK_TAB) { page = (page + 1) % (narrow ? N_PAGES : PAGE_SONG); return; }
     int notes = page == PAGE_NOTES, chosen = notes && sel_count();
     if (chosen && (c == SDLK_LEFT || c == SDLK_RIGHT || c == SDLK_UP || c == SDLK_DOWN)) {
         int by = c == SDLK_LEFT || c == SDLK_DOWN ? -1 : 1;
@@ -2420,6 +2538,24 @@ static int selftest(const char *file, const char *tmp) {
         EXPECT(sounds_as(orig, n0) && nundo == undos + 1, "and back loses nothing, as one undo");
         undo_redo(0);
     }
+    {                                                  /* undone back to the saved song: nothing to save */
+        saved = state;
+        dirty = 0;
+        cur_ch = GBT_PU1;
+        select_all();
+        nudge(0, 1);
+        nudge(0, 1);
+        EXPECT(dirty, "an edit has to be saved");
+        undo_redo(0);
+        EXPECT(dirty, "half undone, too");
+        undo_redo(0);
+        EXPECT(!dirty, "all undone: as saved");
+        undo_redo(1);
+        EXPECT(dirty, "redone: not");
+        saved = state;
+        undo_redo(0);
+        EXPECT(dirty, "undone past the saved one");
+    }
     {                                                  /* an instrument made, then undone */
         cur_ch = GBT_PU1;
         instr_new();
@@ -2557,8 +2693,8 @@ static void fit_screen(SDL_Window *win, int roomy) {
     SDL_GetWindowSize(win, &w, &h);
     int fw = u.w - left - right, fh = u.h - top - bottom;
     if (roomy) {
-        int rw = u.w * 85 / 100, rh = u.h * 85 / 100, min_h = MIN_H + bar_h();
-        if (w > rw) w = rw > MIN_W ? rw : MIN_W;
+        int rw = u.w * 85 / 100, rh = u.h * 85 / 100, min_h = ROOMY_H + bar_h();
+        if (w > rw) w = rw > ROOMY_W ? rw : ROOMY_W;
         if (h > rh) h = rh > min_h ? rh : min_h;
         SDL_SetWindowSize(win, w, h);
         SDL_SetWindowPosition(win, u.x + left + (fw - w) / 2, u.y + top + (fh - h) / 2);
@@ -2609,7 +2745,7 @@ int main(int argc, char **argv) {
     const char *file = NULL, *shot = NULL, *resave = NULL;   /* for tests: --shot FILE.bmp draws once,
                                                          saves the picture and quits; --resave
                                                          FILE.s8 opens the song, saves it there, quits */
-    int shot_ch = 0;
+    int shot_ch = 0, shot_text = 0;
     const char *shot_dlg = NULL;                         /* --dialog open, save, unsaved or name: show it */
     int win_w = 1360, win_h = 820, sized = 0;                       /* --size WxH: the window's size (then fitted to the screen) */
     const char *shot_sel = NULL, *self = NULL;           /* --selftest TMP.s8 SONG: edit SONG, check, quit */                         /* --select all: choose every note */
@@ -2623,6 +2759,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--selftest") && i + 1 < argc) { self = argv[++i]; continue; }
         if (!strcmp(argv[i], "--channel") && i + 1 < argc) { shot_ch = atoi(argv[++i]) - 1; continue; }
         if (!strcmp(argv[i], "--page") && i + 1 < argc) { page = atoi(argv[++i]); continue; }
+        if (!strcmp(argv[i], "--text") && i + 1 < argc) { shot_text = atoi(argv[++i]); continue; }   /* percent */
         if (!strcmp(argv[i], "--size") && i + 1 < argc && sscanf(argv[++i], "%dx%d", &win_w, &win_h) == 2) { sized = 1; continue; }
         if (!strcmp(argv[i], "--dialog") && i + 1 < argc) { shot_dlg = argv[++i]; continue; }
         if (!strcmp(argv[i], "--select") && i + 1 < argc) { shot_sel = argv[++i]; continue; }
@@ -2650,6 +2787,8 @@ int main(int argc, char **argv) {
     SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (!ren && win) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren || ui_init(&ui, ren, 2)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    if (shot_text >= 75 && shot_text <= 300) text_size = shot_text;   /* and leave the kept one alone */
+    else if (!shot) load_text_size();
     fit_screen(win, !sized);
     SDL_SetWindowMinimumSize(win, 640, 400);
     SDL_ShowWindow(win);
@@ -2682,6 +2821,10 @@ int main(int argc, char **argv) {
     while (!quit) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_MOUSEWHEEL && (SDL_GetModState() & (KMOD_CTRL | KMOD_GUI))) {
+                if (e.wheel.y) set_text_size(e.wheel.y > 0 ? 1 : -1);
+                continue;
+            }
             ui_event(&ui, &e);
             if (e.type == SDL_QUIT) ask_then(THEN_QUIT);
             else if (e.type == SDL_KEYDOWN) key(&e.key);
@@ -2703,7 +2846,6 @@ int main(int argc, char **argv) {
             draw();
             int ow, oh;
             SDL_GetRendererOutputSize(ren, &ow, &oh);
-            SDL_RenderSetScale(ren, 1, 1);
             SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, ow, oh, 32, SDL_PIXELFORMAT_ARGB8888);
             if (s && !SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, s->pixels, s->pitch)) SDL_SaveBMP(s, shot);
             SDL_FreeSurface(s);

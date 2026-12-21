@@ -11,12 +11,12 @@ typedef struct { int x, y, w, h; } Rect;
 
 typedef struct {
     SDL_Renderer *r;
-    SDL_Texture  *font;                       /* the glyphs, white, in one row */
-    int scale;                                /* font pixels per screen pixel */
+    int scale;                                /* layout pixels a font pixel */
+    int w, right;                             /* the layout's width; where text has to end (ui_clip) */
     int cw, ch;                               /* a character cell */
     /* input, for this frame */
     int mx, my;                               /* mouse, in layout pixels */
-    float zoom;                               /* window pixels a layout pixel (1, or less on a small window) */
+    float zoom;                               /* window pixels a layout pixel: the text size */
     int down, rdown;                          /* buttons held */
     int pressed, rpressed, released, rreleased;   /* this frame */
     int twice;                                /* the press is a double click's second */
@@ -41,10 +41,13 @@ void ui_end_frame(Ui *ui);                    /* after drawing: clears this fram
 int  ui_in(const Ui *ui, Rect r);             /* the mouse is over r */
 void ui_fill(Ui *ui, Rect r, uint32_t rgb);
 void ui_box(Ui *ui, Rect r, uint32_t rgb);    /* outline */
+/* Text that is too long for its place is drawn smaller, down to half, and
+ * only then cut short (".."). ui_text's place ends where ui_clip's does. */
 int  ui_text(Ui *ui, int x, int y, const char *s, uint32_t rgb);   /* returns the width */
+int  ui_text_fit(Ui *ui, int x, int y, int w, const char *s, uint32_t rgb);   /* at most w wide */
 int  ui_textf(Ui *ui, int x, int y, uint32_t rgb, const char *fmt, ...);
 int  ui_text_w(const Ui *ui, const char *s);
-void ui_text_in(Ui *ui, Rect r, const char *s, uint32_t rgb);       /* centred, clipped */
+void ui_text_in(Ui *ui, Rect r, const char *s, uint32_t rgb);       /* centred, fitted */
 void ui_clip(Ui *ui, const Rect *r);          /* NULL: none */
 
 /* 1 when clicked. `on` draws it pressed in (a toggle that is on). */

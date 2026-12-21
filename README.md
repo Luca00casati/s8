@@ -145,7 +145,8 @@ the wave channel: the built-in ones, a `.wav`, or words to say).
 
 `space` plays the song from the place chosen along the top, `enter` loops
 the section, `z s x d c v...` try the instrument; `ctrl+z` / `ctrl+y` undo
-and redo, `ctrl+o` opens and `ctrl+s` saves (format 2,
+and redo, `ctrl` with `+`, `-` or the wheel (or `A+` `A-` at the top) sets the
+text size, which is kept, `ctrl+0` puts it back, `ctrl+o` opens and `ctrl+s` saves (format 2,
 [`docs/FORMAT.md`](docs/FORMAT.md)) in dialogs of its own: the list shows
 the folder's songs, or type a name or a whole path. A song whose chains are in unusual places (an older song
 made with the tracker editor that s8 used to have) can't be shown as
