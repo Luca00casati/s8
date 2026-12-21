@@ -37,7 +37,56 @@ int os_file_dialog(SDL_Window *w, int save, const char *ext, const char *start, 
     snprintf(out, (size_t)size, "%s", file);
     return 0;
 }
+
+/* Windows' apps theme: 1 dark, 0 light */
+static int windows_dark(void) {
+    typedef LONG (WINAPI *GetValue)(HKEY, LPCSTR, LPCSTR, DWORD, LPDWORD, PVOID, LPDWORD);
+    static GetValue get;
+    if (!get) {
+        HMODULE m = LoadLibraryA("advapi32.dll");
+        if (m) get = (GetValue)(void (*)(void))GetProcAddress(m, "RegGetValueA");
+        if (!get) return 0;
+    }
+    DWORD light = 1, size = sizeof light;
+    if (get(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            "AppsUseLightTheme", 0x10 /* RRF_RT_REG_DWORD */, NULL, &light, &size)) return 0;
+    return light == 0;
+}
+
+/* the title bar dark or light, as Windows' theme is */
+void os_title_theme(SDL_Window *w) {
+    typedef HRESULT (WINAPI *SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+    static SetAttr set;
+    if (!set) {
+        HMODULE m = LoadLibraryA("dwmapi.dll");
+        if (m) set = (SetAttr)(void (*)(void))GetProcAddress(m, "DwmSetWindowAttribute");
+        if (!set) return;
+    }
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!w || !SDL_GetWindowWMInfo(w, &info)) return;
+    HWND h = info.info.win.window;
+    BOOL dark = windows_dark();
+    /* DWMWA_USE_IMMERSIVE_DARK_MODE: 20, or 19 before Windows 10 20H1 */
+    if (FAILED(set(h, 20, &dark, sizeof dark))) set(h, 19, &dark, sizeof dark);
+    if (IsWindowVisible(h)) {                     /* redraw the frame now, not at the next focus */
+        SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        RedrawWindow(h, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+}
+
+/* 1 when Windows' theme changed (SDL_SYSWMEVENT) */
+int os_theme_changed(const SDL_Event *e) {
+    if (e->type != SDL_SYSWMEVENT || e->syswm.msg->subsystem != SDL_SYSWM_WINDOWS) return 0;
+    UINT msg = e->syswm.msg->msg.win.msg;
+    LPARAM lp = e->syswm.msg->msg.win.lParam;
+    return msg == WM_SETTINGCHANGE && lp && !strcmp((const char *)lp, "ImmersiveColorSet");
+}
 #else
+/* other systems: the window manager draws the title bar in its theme */
+void os_title_theme(SDL_Window *w) { (void)w; }
+int os_theme_changed(const SDL_Event *e) { (void)e; return 0; }
+
 #include <sys/wait.h>
 
 /* 'text' for the shell, with any ' in it closed and reopened */

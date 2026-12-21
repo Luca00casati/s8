@@ -274,7 +274,10 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     else if (window) cmd_append(cmd, "-mwindows");
     if (sdl) append_sdl2(cmd, flags, true);
     if (tracker && windows()) cmd_append(cmd, msvc() ? "winmm.lib" : "-lwinmm");          /* MIDI input */
-    if ((kind & P_STUDIO) && windows()) cmd_append(cmd, msvc() ? "comdlg32.lib" : "-lcomdlg32");   /* file dialogs */
+    if ((kind & P_STUDIO) && windows()) {         /* file dialogs, the title bar */
+        if (msvc()) cmd_append(cmd, "comdlg32.lib", "user32.lib");
+        else cmd_append(cmd, "-lcomdlg32", "-luser32");
+    }
     if (tracker && !windows()) cmd_append(cmd, "-lpthread");                              /* its thread */
 #ifdef __APPLE__
     if (tracker) cmd_append(cmd, "-framework", "CoreMIDI", "-framework", "CoreFoundation");

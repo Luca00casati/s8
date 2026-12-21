@@ -15,7 +15,8 @@ typedef struct {
     int scale;                                /* font pixels per screen pixel */
     int cw, ch;                               /* a character cell */
     /* input, for this frame */
-    int mx, my;                               /* mouse */
+    int mx, my;                               /* mouse, in layout pixels */
+    float zoom;                               /* window pixels a layout pixel (1, or less on a small window) */
     int down, rdown;                          /* buttons held */
     int pressed, rpressed, released, rreleased;   /* this frame */
     int wheel;                                /* + up, - down */
@@ -55,6 +56,8 @@ int  ui_slider(Ui *ui, int id, Rect r, const char *label, int *v, int lo, int hi
  * the extension ext ("s8"), starting at `start` (may be NULL). 0 and the
  * path in out; -1 if cancelled; -2 if there is no dialog to show. */
 int  os_file_dialog(SDL_Window *w, int save, const char *ext, const char *start, char *out, int size);
+void os_title_theme(SDL_Window *w);           /* the title bar in the system's dark or light theme */
+int  os_theme_changed(const SDL_Event *e);    /* 1: the system's theme changed (call os_title_theme) */
 
 static inline Rect rect(int x, int y, int w, int h) { Rect r = { x, y, w, h }; return r; }
 #endif

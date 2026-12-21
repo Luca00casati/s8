@@ -9,6 +9,7 @@ int ui_init(Ui *ui, SDL_Renderer *r, int scale) {
     memset(ui, 0, sizeof *ui);
     ui->r = r;
     ui->scale = scale;
+    ui->zoom = 1;
     ui->cw = 6 * scale;
     ui->ch = 9 * scale;
     /* the font as one texture: glyph c at x = (c - 32) * 6 */
@@ -33,9 +34,9 @@ void ui_free(Ui *ui) { if (ui->font) SDL_DestroyTexture(ui->font); ui->font = NU
 
 void ui_event(Ui *ui, const SDL_Event *e) {
     switch (e->type) {
-    case SDL_MOUSEMOTION: ui->mx = e->motion.x; ui->my = e->motion.y; break;
+    case SDL_MOUSEMOTION: ui->mx = (int)(e->motion.x / ui->zoom); ui->my = (int)(e->motion.y / ui->zoom); break;
     case SDL_MOUSEBUTTONDOWN:
-        ui->mx = e->button.x; ui->my = e->button.y;
+        ui->mx = (int)(e->button.x / ui->zoom); ui->my = (int)(e->button.y / ui->zoom);
         if (e->button.button == SDL_BUTTON_LEFT) { ui->down = 1; ui->pressed = 1; }
         if (e->button.button == SDL_BUTTON_RIGHT) { ui->rdown = 1; ui->rpressed = 1; }
         break;

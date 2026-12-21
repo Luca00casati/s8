@@ -1599,7 +1599,7 @@ static void synths_page(Rect r) {
     ui_textf(&ui, x + 214, y + 3, C_DIM, who[0] ? "played by %s" : "%s", who[0] ? who : "no instrument plays it: choose it on a wave instrument");
     y += h + 8;
     if (clash[0]) { ui_textf(&ui, x, y, C_WARN, "Changing it changes the wave %s plays (waves %d-%d are this synth's)", clash, cur_synth * 16, cur_synth * 16 + 15); y += ui.ch + 6; }
-    ui_text(&ui, x, y, "16 waves, from the start values to the end; an instrument plays them in turn.", C_DIM);
+    ui_text(&ui, x, y, "16 waves, from start to end, played in turn", C_DIM);
     y += ui.ch + 10;
 
     /* the 16 waves, and the first and last bigger */
@@ -1609,7 +1609,7 @@ static void synths_page(Rect r) {
     y += 48;
 
     static const char *const SHAPE[4] = { "sine", "triangle", "saw", "square" };
-    static const char *const FILTER[4] = { "lowpass", "highpass", "bandpass", "no filter" };
+    static const char *const FILTER[4] = { "lowpass", "highpass", "bandpass", "off" };
     static const char *const DIST[2] = { "clip", "fold" };
     int bx = x;
     ui_text(&ui, x, y + 3, "Shape", C_TEXT);
@@ -1619,18 +1619,21 @@ static void synths_page(Rect r) {
     ui_text(&ui, x, y + 3, "Filter", C_TEXT);
     bx = x + 110;
     for (int k = 0; k < 4; k++) { int bw_ = bw(FILTER[k]); if (ui_button(&ui, rect(bx, y, bw_, h), FILTER[k], y0->filter == k)) y0->filter = (uint8_t)k; bx += bw_ + 4; }
+    y += h + 6;
     int res = y0->resonance;
-    if (ui_slider(&ui, 41, rect(bx + 10, y, 220, h), "resonance", &res, 0, 15, NULL)) y0->resonance = (uint8_t)res;
+    ui_text(&ui, x, y + 3, "Resonance", C_TEXT);
+    if (ui_slider(&ui, 41, rect(x + 110, y, 220, h), "", &res, 0, 15, NULL)) y0->resonance = (uint8_t)res;
+    ui_text(&ui, x + 340, y + 3, "a peak at cutoff", C_DIM);
     y += h + 6;
     ui_text(&ui, x, y + 3, "Drive", C_TEXT);
     bx = x + 110;
     for (int k = 0; k < 2; k++) { int bw_ = bw(DIST[k]); if (ui_button(&ui, rect(bx, y, bw_, h), DIST[k], y0->distortion == k)) y0->distortion = (uint8_t)k; bx += bw_ + 4; }
-    ui_text(&ui, bx + 10, y + 3, "when the volume goes past 128", C_DIM);
+    ui_text(&ui, bx + 10, y + 3, "over volume 128", C_DIM);
     y += h + 12;
 
     static const char *const NAME[4] = { "Volume", "Cutoff", "Phase", "Shift" };
-    static const char *const HELP[4] = { "loudness; past 128 it drives the wave", "the filter: 0 dark, 255 open",
-                                         "squeezes the wave into the start", "moves it up, wrapping round" };
+    static const char *const HELP[4] = { "loudness; over 128 drives the wave", "the filter: 0 dark, 255 open",
+                                         "squeezes the wave to the left", "moves it up, wrapping round" };
     uint8_t *start[4] = { &y0->volume, &y0->cutoff, &y0->phase, &y0->vshift };
     uint8_t *end[4] = { &y0->volume_end, &y0->cutoff_end, &y0->phase_end, &y0->vshift_end };
     int sw = (w - 110 - 8) / 2;
@@ -1834,8 +1837,19 @@ static void entry_box(void) {
     ui_text(&ui, r.x + 12, r.y + 2 * ui.ch + 26, "enter: ok    esc: cancel", C_DIM);
 }
 
+/* the layout needs MIN_W x MIN_H; a smaller window shows it scaled down */
+enum { MIN_W = 1100, MIN_H = 640 };
+
 static void draw(SDL_Window *w) {
-    SDL_GetRendererOutputSize(ui.r, &W, &H);
+    int ow, oh;
+    SDL_GetRendererOutputSize(ui.r, &ow, &oh);
+    float s = 1;
+    if (ow < MIN_W) s = (float)ow / MIN_W;
+    if (oh < MIN_H && (float)oh / MIN_H < s) s = (float)oh / MIN_H;
+    SDL_RenderSetScale(ui.r, s, s);
+    ui.zoom = s;                                  /* and the mouse scaled back */
+    W = s < 1 ? (int)(ow / s + 0.5f) : ow;
+    H = s < 1 ? (int)(oh / s + 0.5f) : oh;
     ui_fill(&ui, rect(0, 0, W, H), C_BG);
     if (entry) {                                  /* nothing else takes the mouse meanwhile */
         ui.pressed = ui.rpressed = 0;
@@ -2072,6 +2086,24 @@ static int selftest(const char *file, const char *tmp) {
 #undef EXPECT
 }
 
+/* the window no bigger than the screen's free area (less the taskbar), with
+ * its title bar on the screen */
+static void fit_screen(SDL_Window *win) {
+    int d = SDL_GetWindowDisplayIndex(win);
+    SDL_Rect u;
+    if (d < 0 || SDL_GetDisplayUsableBounds(d, &u)) return;
+    int top = 0, left = 0, bottom = 0, right = 0;
+    if (SDL_GetWindowBordersSize(win, &top, &left, &bottom, &right) || top <= 0) { top = 31; left = right = bottom = 8; }
+    int w, h;
+    SDL_GetWindowSize(win, &w, &h);
+    int fw = u.w - left - right, fh = u.h - top - bottom;
+    if (w <= fw && h <= fh) return;
+    if (w > fw) w = fw;
+    if (h > fh) h = fh;
+    SDL_SetWindowSize(win, w, h);
+    SDL_SetWindowPosition(win, u.x + left + (fw - w) / 2, u.y + top + (fh - h) / 2);
+}
+
 /* the notes in view: scroll the piano roll to them */
 static void find_notes(void) {
     for (int ch = 0; ch < GBT_NOI; ch++) {
@@ -2088,6 +2120,7 @@ int main(int argc, char **argv) {
                                                          saves the picture and quits; --resave
                                                          FILE.s8 opens the song, saves it there, quits */
     int shot_ch = 0;
+    int win_w = 1360, win_h = 820;                       /* --size WxH: the window's size (then fitted to the screen) */
     const char *shot_sel = NULL, *self = NULL;           /* --selftest TMP.s8 SONG: edit SONG, check, quit */                         /* --select all: choose every note */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -2099,6 +2132,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--selftest") && i + 1 < argc) { self = argv[++i]; continue; }
         if (!strcmp(argv[i], "--channel") && i + 1 < argc) { shot_ch = atoi(argv[++i]) - 1; continue; }
         if (!strcmp(argv[i], "--page") && i + 1 < argc) { page = atoi(argv[++i]); continue; }
+        if (!strcmp(argv[i], "--size") && i + 1 < argc && sscanf(argv[++i], "%dx%d", &win_w, &win_h) == 2) continue;
         if (!strcmp(argv[i], "--select") && i + 1 < argc) { shot_sel = argv[++i]; continue; }
         file = argv[i];
     }
@@ -2113,12 +2147,16 @@ int main(int argc, char **argv) {
     }
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
-    SDL_Window *win = SDL_CreateWindow("s8 studio", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1360, 820,
-                                       SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    SDL_Window *win = SDL_CreateWindow("s8 studio", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
+                                       SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_HIDDEN);
+    if (win) fit_screen(win);
     SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (!ren && win) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren || ui_init(&ui, ren, 2)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    SDL_SetWindowMinimumSize(win, 1100, 640);
+    SDL_SetWindowMinimumSize(win, 640, 400);
+    os_title_theme(win);
+    SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);     /* to hear when the theme changes */
+    SDL_ShowWindow(win);
     window = win;
     SDL_StopTextInput();
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
@@ -2146,6 +2184,7 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&e)) {
             ui_event(&ui, &e);
             if (e.type == SDL_QUIT) { if (may_discard(win)) quit = 1; }
+            else if (os_theme_changed(&e)) os_title_theme(win);
             else if (e.type == SDL_KEYDOWN) key(win, &e.key, &quit);
             else if (e.type == SDL_TEXTINPUT && entry) {
                 size_t n = strlen(entry_buf);
@@ -2162,7 +2201,10 @@ int main(int argc, char **argv) {
         draw(win);
         title(win);
         if (shot && ++frames == 3) {
-            SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
+            int ow, oh;
+            SDL_GetRendererOutputSize(ren, &ow, &oh);
+            SDL_RenderSetScale(ren, 1, 1);
+            SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, ow, oh, 32, SDL_PIXELFORMAT_ARGB8888);
             if (s && !SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ARGB8888, s->pixels, s->pitch)) SDL_SaveBMP(s, shot);
             SDL_FreeSurface(s);
             quit = 1;
