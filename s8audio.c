@@ -21,7 +21,7 @@ static void sleep_ms(int ms) { Sleep((DWORD)ms); }
 static void sleep_ms(int ms) { struct timespec ts = { 0, ms * 1000000L }; nanosleep(&ts, NULL); }
 #endif
 
-enum { MSG_PATCH, MSG_PLAY, MSG_STOP, MSG_NOTE, MSG_MUTE, MSG_LIVE, MSG_QUEUE, MSG_MODEL, MSG_TEMPO,
+enum { MSG_PATCH, MSG_PLAY, MSG_STOP, MSG_NOTE, MSG_CUT, MSG_MUTE, MSG_LIVE, MSG_QUEUE, MSG_MODEL, MSG_TEMPO,
        MSG_PLAY_CHAIN, MSG_PLAY_PHRASE, MSG_MIDI, MSG_SYNC };
 
 #define PATCH_BYTES 56
@@ -138,6 +138,9 @@ static void handle(const Msg *m) {
         gbt_note(&player, m->a & 3, m->b, m->c);
         if (m->a & 4) player.v[m->a & 3].kill = 24;          /* preview: one beat */
         break;
+    case MSG_CUT:
+        if (player.v[m->a & 3].playing) player.v[m->a & 3].kill = m->c;
+        break;
     case MSG_MUTE:  gbt_mute(&player, m->a, m->b); break;
     case MSG_LIVE:  gbt_live(&player, m->a); break;
     case MSG_QUEUE: gbt_live_queue(&player, m->a, m->c); break;
@@ -194,6 +197,7 @@ void s8a_play(int row)              { send(MSG_PLAY, row, 0, 0); }
 void s8a_stop(void)                 { send(MSG_STOP, 0, 0, 0); }
 void s8a_note(int ch, int n, int i) { send(MSG_NOTE, ch & 3, n, i); }
 void s8a_preview(int ch, int n, int i) { send(MSG_NOTE, (ch & 3) | 4, n, i); }
+void s8a_cut(int ch, int ticks)      { send(MSG_CUT, ch & 3, 0, ticks); }
 void s8a_mute(int ch, int muted)    { send(MSG_MUTE, ch, muted, 0); }
 void s8a_live(int on)               { send(MSG_LIVE, on, 0, 0); }
 void s8a_live_queue(int ch, int r)  { send(MSG_QUEUE, ch, 0, r); }

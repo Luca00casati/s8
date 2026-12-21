@@ -45,6 +45,7 @@ void s8a_stop(void);
 void s8a_note(int channel, int note, int instr);
 /* like s8a_note, but the note is cut after one beat (the studio's previews) */
 void s8a_preview(int channel, int note, int instr);
+void s8a_cut(int channel, int ticks);         /* the note sounding there ends in so many ticks (24 a beat) */
 void s8a_mute(int channel, int muted);
 void s8a_live(int on);
 void s8a_live_queue(int channel, int row);   /* row or GBT_LIVE_STOP */

@@ -122,7 +122,8 @@ in, along the top: click a section there or in the list on the left, `+ add`
 puts it in the song again. Each section has up to 16 bars on each of the four
 channels; pick the channel with the tabs (or `1`-`4`). On the pulse and wave
 channels, notes go on a piano roll: a left click puts one in with the
-instrument chosen on the right, dragging to the right says how long it lasts,
+instrument chosen on the right, dragging to the right says how long it lasts
+(a plain click: as long as the last one you dragged, a beat at first),
 a right click takes it away. The noise channel is a drum grid: a row for each
 of its instruments. The same bars in two sections, or the same a few notes
 higher, are stored once.
@@ -145,8 +146,8 @@ the wave channel: the built-in ones, a `.wav`, or words to say).
 `space` plays the song from the place chosen along the top, `enter` loops
 the section, `z s x d c v...` try the instrument; `ctrl+z` / `ctrl+y` undo
 and redo, `ctrl+o` opens and `ctrl+s` saves (format 2,
-[`docs/FORMAT.md`](docs/FORMAT.md)) with the system's file dialogs (zenity or
-kdialog on Linux). A song whose chains are in unusual places (an older song
+[`docs/FORMAT.md`](docs/FORMAT.md)) in dialogs of its own: the list shows
+the folder's songs, or type a name or a whole path. A song whose chains are in unusual places (an older song
 made with the tracker editor that s8 used to have) can't be shown as
 sections; it still plays, and its file can be edited by hand.
 

@@ -38,7 +38,7 @@ static const char *ALL_HDR[] = { "gbvideo.h", "gbapu.h", "gbtrack.h", "midi.h", 
                                  "demo.h", "s8audio.h", "term.h", "msvc.h", "gbtsong.h" };
 /* the terminal layer (play, gbs) and the studio's other files */
 static const char *TERM_SRC[] = { "term.c" };
-static const char *STUDIO_SRC[] = { "studio_ui.c", "studio_os.c", "font.h", "studio.h" };
+static const char *STUDIO_SRC[] = { "studio_ui.c", "studio_os.c", "studio_dialog.c", "font.h", "studio.h" };
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #define DEFAULT_CC  "cl"
@@ -262,7 +262,7 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     append_out(cmd, out);
     cmd_append(cmd, src);
     if (term) cmd_append(cmd, TERM_SRC[0]);
-    if (kind & P_STUDIO) cmd_append(cmd, STUDIO_SRC[0], STUDIO_SRC[1]);
+    if (kind & P_STUDIO) cmd_append(cmd, STUDIO_SRC[0], STUDIO_SRC[1], STUDIO_SRC[2]);
     if (tracker) cmd_append(cmd, "s8audio.c");
     if (demo) cmd_append(cmd, obj_of("demo.c"));
     cmd_append(cmd, LIB);
@@ -274,10 +274,7 @@ static bool link_prog(Cmd *cmd, const char *out, const char *src, int kind) {
     else if (window) cmd_append(cmd, "-mwindows");
     if (sdl) append_sdl2(cmd, flags, true);
     if (tracker && windows()) cmd_append(cmd, msvc() ? "winmm.lib" : "-lwinmm");          /* MIDI input */
-    if ((kind & P_STUDIO) && windows()) {         /* file dialogs, the title bar */
-        if (msvc()) cmd_append(cmd, "comdlg32.lib", "user32.lib");
-        else cmd_append(cmd, "-lcomdlg32", "-luser32");
-    }
+    if ((kind & P_STUDIO) && windows()) cmd_append(cmd, msvc() ? "user32.lib" : "-luser32");   /* its title bar */
     if (tracker && !windows()) cmd_append(cmd, "-lpthread");                              /* its thread */
 #ifdef __APPLE__
     if (tracker) cmd_append(cmd, "-framework", "CoreMIDI", "-framework", "CoreFoundation");

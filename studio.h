@@ -19,6 +19,7 @@ typedef struct {
     float zoom;                               /* window pixels a layout pixel (1, or less on a small window) */
     int down, rdown;                          /* buttons held */
     int pressed, rpressed, released, rreleased;   /* this frame */
+    int twice;                                /* the press is a double click's second */
     int wheel;                                /* + up, - down */
     int shift, ctrl;
     int active;                               /* the widget being dragged, or 0 */
@@ -29,7 +30,7 @@ typedef struct {
 enum {
     C_BG = 0x16181d, C_PANEL = 0x1f2229, C_PANEL2 = 0x262a33, C_LINE = 0x343945,
     C_TEXT = 0xd8dce4, C_DIM = 0x8a90a0, C_ACCENT = 0x6cc4ff, C_WARN = 0xffb454,
-    C_BUTTON = 0x2e3440, C_HOVER = 0x3a4252, C_ON = 0x3d6a8f
+    C_BUTTON = 0x2e3440, C_HOVER = 0x3a4252, C_ON = 0x3d6a8f, C_CLOSE = 0xc4453c
 };
 
 int  ui_init(Ui *ui, SDL_Renderer *r, int scale);
@@ -52,12 +53,40 @@ int  ui_button(Ui *ui, Rect r, const char *label, int on);
    value's text, or NULL for the number. id: unique, not 0. */
 int  ui_slider(Ui *ui, int id, Rect r, const char *label, int *v, int lo, int hi, const char *shown);
 
-/* studio_os.c: the system's dialog to open (save = 0) or save a file with
- * the extension ext ("s8"), starting at `start` (may be NULL). 0 and the
- * path in out; -1 if cancelled; -2 if there is no dialog to show. */
-int  os_file_dialog(SDL_Window *w, int save, const char *ext, const char *start, char *out, int size);
-void os_title_theme(SDL_Window *w);           /* the title bar in the system's dark or light theme */
-int  os_theme_changed(const SDL_Event *e);    /* 1: the system's theme changed (call os_title_theme) */
+/* a button with a picture, for title bars; 1 when the mouse lets go on it.
+   id: as a slider's. hover: its colour under the mouse. */
+enum { ICON_MIN, ICON_MAX, ICON_RESTORE, ICON_CLOSE };
+int  ui_icon(Ui *ui, int id, Rect r, int icon, uint32_t hover);
+void ui_field(Ui *ui, Rect r, const char *text);   /* a line being typed, its end in view */
+/* a dialog w x h in the middle of area (dimmed), with a title bar: returns
+   the place for what is in it. *closed: its X was clicked. */
+Rect ui_dialog(Ui *ui, Rect area, int w, int h, const char *title, int *closed);
+
+/* studio_dialog.c: the dialog to open or save a file with the extension ext
+ * ("s8"), beginning in the folder of `start` (NULL: the current one).
+ * fd_draw (every frame) and fd_key return 1 when fd_path() was chosen, -1
+ * when cancelled, else 0. */
+void fd_open(int save, const char *ext, const char *start);
+int  fd_draw(Ui *ui, Rect area);
+int  fd_key(const SDL_KeyboardEvent *k);
+void fd_text(const char *utf8);               /* typed text */
+const char *fd_path(void);
+
+/* studio_os.c. Folders end in a separator; "" is the list of drives (Windows). */
+#ifdef _WIN32
+#define OS_SEP '\\'
+#else
+#define OS_SEP '/'
+#endif
+typedef struct { char name[256]; int dir; } OsFile;
+enum { OS_FILE = 1, OS_FOLDER };
+int  os_list(const char *dir, const char *ext, OsFile **out);   /* folders, and files with ext: how many (free *out), or -1 */
+int  os_kind(const char *path);               /* OS_FILE, OS_FOLDER, or 0: not there */
+void os_folder(const char *path, char *dir, int size);   /* the whole path of the folder path is in */
+void os_up(char *dir);                        /* the folder dir is in */
+void os_typed(const char *utf8, char *out, int size);    /* typed text as file names are written */
+void os_backspace(char *s);                   /* takes a file name's last character away */
+void os_own_frame(SDL_Window *w);             /* the window draws its own title bar */
 
 static inline Rect rect(int x, int y, int w, int h) { Rect r = { x, y, w, h }; return r; }
 #endif
